@@ -1,4 +1,4 @@
-"""Build both Blender 4.2-5.x (Extension) and Blender 3.6-4.1 (Legacy Add-on) v2.1 ZIP packages."""
+"""Build the Blender 4.2–5.x extension and Blender 3.6–4.1 legacy ZIP packages."""
 
 import hashlib
 import os
@@ -8,12 +8,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src", "cyrene_silk_oneclick")
 OUT_DIR = os.path.join(ROOT, "releases")
 
-VERSION_STR = "2.1"
+VERSION_STR = "2.2"
 BL_INFO_BLOCK = '''
 bl_info = {
-    "name": "RE 丝袜预设 V2.1",
+    "name": "RE 丝袜预设 V2.2",
     "author": "MyRemme",
-    "version": (2, 1, 0),
+    "version": (2, 2, 0),
     "blender": (3, 6, 0),
     "location": "3D 视口 > 侧边栏 (N) > RE 丝袜",
     "description": "跨 Blender 3.6–5.2+ 一键套用 RE_丝袜预设V2 与 RE_ 物理曲率驱动",

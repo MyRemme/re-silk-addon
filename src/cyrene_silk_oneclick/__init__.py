@@ -3,6 +3,8 @@
 
 import math
 import os
+from contextlib import contextmanager
+
 import bpy
 import bmesh
 from mathutils import Matrix, Vector
@@ -346,6 +348,7 @@ class _FootRegion:
             self.bounds.append((min(values) - 0.012, max(values) + 0.012))
         self.end = max(self.axis(p) for p in toe_points) + 0.012
         self.vertices = {}
+        self.coarse_collar = False
 
     def axis(self, point):
         return (point - self.heel).dot(self.fwd)
@@ -484,6 +487,10 @@ def _ray_inside(tree, point, normal, directions):
         outward += facing > 0.03
         inward += facing < -0.03
     return outward > inward
+
+
+def _self_intersection_count(tree, triangles):
+    return sum(a < b and not any(i in triangles[b] for i in triangles[a]) for a, b in tree.overlap(tree))
 
 
 def _clearance_changes(coords, faces, mutable, obstacle, directions, clearance, verify=False, outward=None, clearance_at=None):
@@ -733,6 +740,22 @@ def _fit_rest_foot(bm, faces, mutable, cap, obstacle, region, rings):
             for i in bad:
                 trial[i] = trial[i].lerp(coords[i], 0.5) if step < 8 else coords[i]
 
+    def intersections(coords, tris):
+        return _self_intersection_count(BVHTree.FromPolygons(coords, tris, all_triangles=True), tris)
+
+    def take_step(changes, tris, coords):
+        if not region.coarse_collar:
+            apply(changes, tris, coords)
+            return
+        # A face orientation test alone cannot detect a crossing with another face.
+        previous = intersections(coords, tris)
+        for factor in (1.0, 0.5, 0.25):
+            apply({i: d * factor for i, d in changes.items()}, tris, coords)
+            if intersections([v.co for v in surface], tris) <= previous:
+                return
+            for i in changes:
+                surface[i].co = coords[i]
+
     for iteration in range(24):
         bm.normal_update()
         coords = [v.co.copy() for v in surface]
@@ -777,7 +800,7 @@ def _fit_rest_foot(bm, faces, mutable, cap, obstacle, region, rings):
             if iteration >= 6:
                 for i, shift in ease_sharp_turns(coords, normals).items():
                     fairing[i] += shift
-            apply(fairing, tris, coords)
+            take_step(fairing, tris, coords)
             bm.normal_update()
             coords = [v.co.copy() for v in surface]
             normals = [v.normal.copy() for v in surface]
@@ -790,12 +813,126 @@ def _fit_rest_foot(bm, faces, mutable, cap, obstacle, region, rings):
             return violations
         if changes:
             changes = {i: delta * min(1.0, 0.00035 / delta.length) for i, delta in changes.items() if delta.length}
-            apply(_diffuse_outward(changes, neighbors, normals, mask, passes=2), tris, coords)
+            take_step(_diffuse_outward(changes, neighbors, normals, mask, passes=2), tris, coords)
     _, violations = _clearance_changes(
         [v.co.copy() for v in surface], triangles(), mask, obstacle, directions,
         _TOE_CLEARANCE, verify=True, clearance_at=clearance_at,
     )
     return violations
+
+
+def _fair_sharp_cap(bm, faces, cap, obstacle, region):
+    """Reduce sharp cap turns while preserving its join and skin clearance."""
+    edges = {edge for vertex in cap for edge in vertex.link_edges if edge.is_contiguous}
+    target_turn = math.radians(34)
+    stop_turn = math.radians(39)
+    bm.normal_update()
+    if max((edge.calc_face_angle() for edge in edges), default=0.0) <= math.radians(42):
+        return
+
+    verts = list(dict.fromkeys(v for face in faces for v in face.verts))
+    indices = {v: i for i, v in enumerate(verts)}
+    geometry = [(edge, tuple(edge.link_faces)) for edge in edges]
+    directions = region.directions()
+    contact_tree = obstacle[3]
+    mutable = {indices[v]: 1.0 for v in cap}
+    budget = dict.fromkeys(cap, 0.003)
+    step = 0.00002
+
+    def clearance_at(point):
+        return 0.000030 if region.axis(point) > region.cut + 0.003 else 0.0
+
+    def score():
+        turns = [edge.calc_face_angle() for edge in edges]
+        return sum(max(0.0, angle - target_turn) ** 4 for angle in turns)
+
+    def surface():
+        coords = [v.co.copy() for v in verts]
+        triangles = [tuple(indices[lp.vert] for lp in tri)
+                     for tri in bm.calc_loop_triangles() if tri[0].face in faces]
+        tree = BVHTree.FromPolygons(coords, triangles, all_triangles=True)
+        pairs = _self_intersection_count(tree, triangles)
+        changes, violations = _clearance_changes(
+            coords, triangles, mutable, obstacle, directions, 0.000030,
+            outward=[v.normal for v in verts], clearance_at=clearance_at,
+        )
+        return (pairs, violations), changes
+
+    baseline, _ = surface()
+    energy = score()
+    for _ in range(55):
+        if max(edge.calc_face_angle() for edge in edges) < stop_turn:
+            return
+        forces = {}
+        for edge, (a, b) in geometry:
+            angle = edge.calc_face_angle()
+            excess = angle - target_turn
+            if excess <= 0.0:
+                continue
+            gradients = {}
+            for v in (set(a.verts) | set(b.verts)) & cap:
+                if budget[v] <= 1e-7:
+                    continue
+                point = v.co.copy()
+                gradient = Vector()
+                for i in range(3):
+                    v.co[i] += step
+                    a.normal_update()
+                    b.normal_update()
+                    gradient[i] = (a.normal.angle(b.normal, 0.0) - angle) / step
+                    v.co = point
+                a.normal_update()
+                b.normal_update()
+                gradients[v] = gradient
+            norm = sum(g.length_squared for g in gradients.values())
+            if norm > 1e-8:
+                for v, gradient in gradients.items():
+                    forces.setdefault(v, Vector())
+                    forces[v] -= gradient * (excess ** 3 / norm)
+        if not forces:
+            return
+        previous = {v: v.co.copy() for v in forces}
+        scale = 0.00019 / max(1e-8, max(change.length for change in forces.values()))
+        for v, change in forces.items():
+            change *= scale
+            # Near contact, let the vertex move along the skin without using up
+            # the clearance in its normal direction.
+            _, normal, _, distance = contact_tree.find_nearest(v.co)
+            if normal is not None and distance < 0.00050 and v.normal.dot(normal) > 0.4:
+                change -= normal * min(0.0, change.dot(normal)) * (1.0 - distance / 0.00050)
+            if change.length > budget[v]:
+                change.length = budget[v]
+        for factor in (1.0, 0.5, 0.25, 0.125, 0.0625):
+            before = previous.copy()
+            for v, change in forces.items():
+                v.co = previous[v] + factor * change
+            bm.normal_update()
+            if score() < energy:
+                trial, corrections = surface()
+                # Restore contact after a tangential step changes which face
+                # supports the skin. Accept only an independently checked result.
+                for _ in range(3):
+                    if trial[0] > baseline[0] or trial[1] <= baseline[1] or not corrections:
+                        break
+                    for i, change in corrections.items():
+                        v = verts[i]
+                        before.setdefault(v, v.co.copy())
+                        remaining = budget[v] - (v.co - before[v]).length
+                        if remaining > 0.0:
+                            v.co += change * min(1.0, min(0.00014, remaining) / change.length)
+                    bm.normal_update()
+                    trial, corrections = surface()
+                trial_energy = score()
+                if trial_energy < energy and all(new <= old for new, old in zip(trial, baseline)):
+                    energy, baseline = trial_energy, trial
+                    for v, point in before.items():
+                        budget[v] = max(0.0, budget[v] - (v.co - point).length)
+                    break
+            for v, point in before.items():
+                v.co = point
+        else:
+            bm.normal_update()
+            return
 
 
 def _cut_foot(bm, geometry, origin, forward):
@@ -1011,6 +1148,7 @@ def _toe_sections(bm, loop, normals, center, region, obstacle, count):
     rim_t = tip - min(0.0022, 0.10 * length)
     width = max(0.001, max(abs((v.co - center).dot(side)) for v in loop))
     height = max(0.001, max(abs((v.co - center).dot(up)) for v in loop))
+    blend_length = min(length * 0.50, max(0.014, 0.38 * width))
     angles = [math.atan2((v.co - center).dot(up) / height, (v.co - center).dot(side) / width) for v in loop]
     # Keep the angular map monotonic even when the cut has a concave sole.
     turns = [math.remainder(angles[i] - angles[i - 1], math.tau) for i in range(len(loop))]
@@ -1038,12 +1176,12 @@ def _toe_sections(bm, loop, normals, center, region, obstacle, count):
         xy = center_sum / (3 * area)
         origin = region.heel + fwd * t
         row, rays = [], []
+        advance = t - region.cut
+        blend = min(1.0, advance / blend_length)
+        blend = blend * blend * (3.0 - 2.0 * blend)
         for i, vertex in enumerate(loop):
             a = unwrapped[i]
             even = phase + math.tau * i / len(loop)
-            advance = t - region.cut
-            blend = min(1.0, advance / 0.014)
-            blend = blend * blend * (3.0 - 2.0 * blend)
             a += (even - a) * min(1.0, 1.4 * fraction ** 1.85)
             ray = Vector((width * math.cos(a), height * math.sin(a))).normalized()
             radius = min((d - n.dot(xy)) / n.dot(ray) for n, d in planes if n.dot(ray) > 1e-8)
@@ -1055,9 +1193,15 @@ def _toe_sections(bm, loop, normals, center, region, obstacle, count):
                 slope = -normal.dot(fwd) / max(0.35, normal.dot(radial))
                 tangent = vertex.co + (fwd + radial * max(-1.1, min(1.1, slope))) * advance
                 tangent += fwd * (t - region.axis(tangent))
+                reach = min(0.018, (0.0012 + 0.70 * advance) * max(1.0, 0.07 / width))
                 skin, skin_normal, _, _ = obstacle[3].ray_cast(tangent + radial * 0.018, -radial, 0.029)
-                if skin is not None and skin_normal.dot(radial) > 0.2:
-                    hit = (skin + radial * (_TOE_CLEARANCE * blend)).lerp(hit, blend)
+                local = tangent
+                if skin is not None and skin_normal.dot(radial) > 0.2 and skin_normal.dot(normal) > 0.0:
+                    # Fade out the ray correction as it approaches the search limit.
+                    delta = skin - tangent
+                    proximity = min(1.0, 2.0 * max(0.0, 1.0 - delta.length / reach))
+                    local += delta * proximity
+                hit = (local + radial * (_TOE_CLEARANCE * blend)).lerp(hit, blend)
             row.append(hit)
             rays.append(side * ray.x + up * ray.y)
         stations.append((origin, xy, row, rays))
@@ -1074,7 +1218,7 @@ def _toe_sections(bm, loop, normals, center, region, obstacle, count):
                 axial = 0.17 * ((before + after) / 2 - p).dot(ray)
             smoothed.append(p + ray * max(-0.00007, min(0.00009, circum + axial)))
         # The inherited instep remains flush while the toe rows form convex sections.
-        progress = min(1.0, (region.axis(origin) - region.cut) / 0.014)
+        progress = min(1.0, (region.axis(origin) - region.cut) / blend_length)
         if progress > 0.55:
             hull = _convex_section([((p - origin).dot(side), (p - origin).dot(up)) for p in smoothed])
             planes = _section_planes(hull, 0.0)
@@ -1209,8 +1353,11 @@ def _preview_foot_cut(faces, heel, forward, cut):
         ts = [projections[v] for v in face.verts]
         face_spans.append((min(ts), max(ts), face))
     candidates = []
+    pinched = False
+    rear_step = max(0.0025, (max(projections.values()) - min(projections.values())) * 0.004)
     for retreat in (0.0, 0.0005, 0.001, 0.0015, 0.002, 0.0025, 0.003, 0.0035,
-                    0.004, 0.0045, 0.005, 0.006, 0.007, 0.008, 0.012, 0.018, 0.025):
+                    0.004, 0.0045, 0.005, 0.006, 0.007, 0.008, 0.012, 0.018, 0.025,
+                    *(0.025 + i * rear_step for i in range(1, 17))):
         t = cut - retreat
         strip = bmesh.new()
         try:
@@ -1228,11 +1375,20 @@ def _preview_foot_cut(faces, heel, forward, cut):
                 strip, list(strip.verts) + list(strip.edges) + list(strip.faces), heel + forward * t, forward,
             )
             if loops and len(loops[0]) >= 8 and len(loops[0]) == len(edges):
+                strip.normal_update()
+                support_edges = {e for v in loops[0] for e in v.link_edges if e.is_manifold}
+                fold = max((e.calc_face_angle() for e in support_edges), default=0.0)
+                pinched |= not candidates and fold > math.pi / 2
+                if fold > math.radians(60 if pinched else 90):
+                    continue
+                # Coarse support faces need more room to turn into the cap after subdivision.
+                support_length = sum(e.calc_length() for e in edges) / len(edges)
+                required = max(0.00125, 0.22 * support_length) if pinched else 0.00125
                 local = _regularize_perimeter(strip, loops[0])
                 minimum = min((2.0 * f.calc_area() / max(e.calc_length(), 1e-8)
                                for e in _loop_edges(strip, local) for f in e.link_faces), default=0.0)
-                candidates.append((min(0.00125, minimum) - retreat * 0.045, t))
-                if minimum >= 0.00125 or retreat >= 0.007:
+                candidates.append((min(required, minimum) - retreat * 0.045, t))
+                if minimum >= required or (not pinched and retreat >= 0.007):
                     break
         finally:
             strip.free()
@@ -1274,7 +1430,7 @@ def _orient_cap(bm, cap, seam, origin):
         bm.normal_update()
 
 
-def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
+def wrap_toes_as_mitten(target, regions=None, nail_sources=None, *, source=None, source_height=0.0):
     """Replace separated 5-toe geometry with a single smooth mitten stocking envelope enclosing all toes and nails."""
     mesh = target.data
     if mesh.shape_keys is not None or len(mesh.vertices) < 60:
@@ -1293,7 +1449,14 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
         bm.free()
         return 0
 
-    foot_h = span if span < 0.25 else min(max(0.14 * span, 0.10), 0.25 * span)
+    # Extracting the legs must not change the ankle search or the heel-to-toe frame.
+    # Use the source's height in stocking coordinates when the target is a subset.
+    anatomy_span = max(span, source_height)
+    if not source_height and source is not None and len(source.data.vertices) > len(mesh.vertices):
+        transform = target.matrix_world.inverted_safe() @ source.matrix_world
+        heights = [(transform @ v.co).z for v in source.data.vertices]
+        anatomy_span = max(span, max(heights) - min(heights))
+    foot_h = anatomy_span if anatomy_span < 0.25 else min(max(0.14 * anatomy_span, 0.10), 0.25 * anatomy_span)
     nail_materials = _nail_materials(mesh)
     merged_nails = {f for f in bm.faces if f.material_index in nail_materials}
     nail_islands = list(_detached_nail_islands(merged_nails))
@@ -1336,6 +1499,9 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
         obstacle_inputs.append((surface[0], *surface))
     completed = []
     wrapped = 0
+    evaluated_surface = None
+    has_static_subdivision = (_armature(target) is None
+                              and any(m.type == 'SUBSURF' and m.show_viewport for m in target.modifiers))
 
     for fset in feet:
         fset = {v for v in fset if v.is_valid}
@@ -1347,7 +1513,7 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
             continue
         ankle_c = sum((v.co for v in ankle_vs), Vector()) / len(ankle_vs)
 
-        low_vs = [v for v in fset if v.co.z <= zmin + 0.06 * span]
+        low_vs = [v for v in fset if v.co.z <= zmin + 0.06 * anatomy_span]
         if len(low_vs) < 10:
             f_zmid = 0.5 * (min(v.co.z for v in fset) + fzmax)
             low_vs = [v for v in fset if v.co.z <= f_zmid]
@@ -1454,6 +1620,21 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
             # Discard the BMesh transaction if the preview does not match the cut.
             bm.free()
             return 0
+        perimeter = sum(edge.calc_length() for edge in cut_edges)
+        region.coarse_collar = perimeter / len(cut_edges) > 0.014
+        if region.coarse_collar and has_static_subdivision:
+            # A coarse cage can contain sharp folds hidden by its live limit surface.
+            # Sample the visible skin in the same local frame while retaining the cage join.
+            if evaluated_surface is None:
+                evaluated = target.evaluated_get(bpy.context.evaluated_depsgraph_get())
+                surface_mesh = evaluated.to_mesh()
+                try:
+                    evaluated_surface = _mesh_surface(surface_mesh, inverse @ evaluated.matrix_world)
+                finally:
+                    evaluated.to_mesh_clear()
+            visible = _obstacle_surface(region, [(evaluated_surface[0], *evaluated_surface), *obstacle_inputs[1:]])
+            if visible[2]:
+                obstacle = visible
         loop = _regularize_perimeter(bm, cut_loops[0])
         if not all(edge is not None and edge.is_boundary for edge in _loop_edges(bm, loop)):
             bm.free()
@@ -1499,8 +1680,20 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
                             uv_dir = uv_dir.normalized() * 3.0
                     else:
                         uv_dir = Vector((0.0, 0.0))
-                    per_uv[uvl] = (uv_i, uv_ni, uv_dir)
+                    per_uv[uvl] = ((uv_i, uv_dir), (uv_ni, uv_dir))
             edge_uv_info.append(per_uv)
+
+        # The two faces along a loft column must project the same corner when
+        # their original instep UVs agree. Keep genuine chart seams at the join.
+        for i, edge_uv in enumerate(edge_uv_info):
+            prev_uv = edge_uv_info[i - 1]
+            for layer in edge_uv.keys() & prev_uv.keys():
+                uv, direction = edge_uv[layer][0]
+                prev, prev_direction = prev_uv[layer][1]
+                if (uv - prev).length_squared <= 1e-12:
+                    corner = (uv.lerp(prev, 0.5), direction.lerp(prev_direction, 0.5))
+                    edge_uv[layer] = (corner, edge_uv[layer][1])
+                    prev_uv[layer] = (prev_uv[layer][0], corner)
 
         # Leave the cut flush and blend the fairing back into the instep.
         band = set(loop)
@@ -1574,18 +1767,29 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None):
             for uvl in uv_layers:
                 if uvl not in per_uv:
                     continue
-                uv_i, uv_ni, uv_dir = per_uv[uvl]
+                (uv_i, dir_i), (uv_ni, dir_ni) = per_uv[uvl]
                 for lp in f.loops:
                     if lp.vert == rings[r][i]:
-                        lp[uvl].uv = uv_i + uv_dir * col_arc[i][r]
+                        lp[uvl].uv = uv_i + dir_i * col_arc[i][r]
                     elif lp.vert == rings[r][ni]:
-                        lp[uvl].uv = uv_ni + uv_dir * col_arc[ni][r]
+                        lp[uvl].uv = uv_ni + dir_ni * col_arc[ni][r]
                     elif r < R and lp.vert == rings[r + 1][ni]:
-                        lp[uvl].uv = uv_ni + uv_dir * col_arc[ni][r + 1]
+                        lp[uvl].uv = uv_ni + dir_ni * col_arc[ni][r + 1]
                     elif r < R and lp.vert == rings[r + 1][i]:
-                        lp[uvl].uv = uv_i + uv_dir * col_arc[i][r + 1]
+                        lp[uvl].uv = uv_i + dir_i * col_arc[i][r + 1]
         _toe_grid_uvs(grid, interior, uv_layers)
         violations = _fit_rest_foot(bm, foot_faces, mutable, cap_set, obstacle, region, rings)
+        _fair_sharp_cap(bm, foot_faces, cap_set, obstacle, region)
+        bm.normal_update()
+        seam_edges = _loop_edges(bm, loop)
+        join_faces = cap_faces | {face for edge in seam_edges for face in edge.link_faces}
+        bm.verts.index_update()
+        triangles = [tuple(lp.vert.index for lp in tri) for tri in bm.calc_loop_triangles() if tri[0].face in join_faces]
+        shell = BVHTree.FromPolygons([v.co for v in bm.verts], triangles, all_triangles=True)
+        if any(e.calc_face_angle() >= math.pi / 2 for e in seam_edges) or _self_intersection_count(shell, triangles):
+            print('RE 丝袜: skipped a toe wrap with a folded or intersecting join')
+            bm.free()
+            return 0
         if violations:
             print(f'RE 丝袜: {violations} unresolved rest-space foot clearance constraints')
         if deform_layer is not None:
@@ -1805,6 +2009,16 @@ def setup_modifiers(obj, gn_pre, gn_drive, regions=()):
     if idx_drive != -1 and idx_drive != last_idx:
         obj.modifiers.move(idx_drive, last_idx)
 
+    if _armature(obj) is None:
+        last_subdivision = max((i for i, m in enumerate(obj.modifiers)
+                                if m.type == 'SUBSURF' and m.show_viewport), default=-1)
+        if last_subdivision >= 0:
+            # Subdivision interpolates the recorded face area onto its child
+            # faces. Record the reference on the limit surface so that the
+            # change in tessellation doesn't turn into compression wrinkles.
+            idx_pre = _find_mod_index(obj, m_pre)
+            obj.modifiers.move(idx_pre, last_subdivision + (idx_pre > last_subdivision))
+
     return m_pre, m_drive
 
 
@@ -1904,6 +2118,70 @@ def _has_deformation(obj):
     )
 
 
+_DYNAMIC_MODIFIERS = {
+    'ARMATURE', 'MESH_DEFORM', 'SURFACE_DEFORM', 'LATTICE', 'CURVE', 'HOOK',
+    'SIMPLE_DEFORM', 'CAST', 'WAVE', 'DISPLACE', 'CLOTH', 'SOFT_BODY',
+    'COLLISION', 'DYNAMIC_PAINT',
+}
+_TOPOLOGY_MODELING_MODIFIERS = {
+    'MIRROR', 'SUBSURF', 'MULTIRES', 'SOLIDIFY', 'BEVEL', 'ARRAY', 'SKIN',
+    'REMESH', 'SCREW', 'DECIMATE', 'BOOLEAN',
+}
+
+
+def _starts_dynamic_stack(modifier):
+    if modifier.type in _DYNAMIC_MODIFIERS:
+        return True
+    if modifier.type != 'NODES':
+        return False
+    names = (GN_PRE, GN_DRIVE)
+    return (modifier.name.startswith(names)
+            or bool(modifier.node_group and modifier.node_group.name.startswith(names)))
+
+
+def _modeling_prefix(target):
+    prefix = []
+    for modifier in target.modifiers:
+        if _starts_dynamic_stack(modifier):
+            break
+        prefix.append(modifier)
+    if any(mod.show_viewport and mod.type in _TOPOLOGY_MODELING_MODIFIERS for mod in prefix):
+        return prefix
+    return []
+
+
+@contextmanager
+def _temporary_mesh_copy(context, obj):
+    work = obj.copy()
+    work.data = obj.data.copy()
+    try:
+        context.scene.collection.objects.link(work)
+        yield work
+    finally:
+        mesh = work.data
+        bpy.data.objects.remove(work, do_unlink=True)
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+
+
+def _materialize_modeling_prefix(context, target, prefix):
+    """Apply the modeling stack to a private mesh before replacing the stocking cage."""
+    with _temporary_mesh_copy(context, target) as work:
+        for index, modifier in enumerate(list(work.modifiers)):
+            if index >= len(prefix) or not modifier.show_viewport:
+                work.modifiers.remove(modifier)
+        with context.temp_override(object=work, active_object=work):
+            for name in [modifier.name for modifier in work.modifiers]:
+                if 'FINISHED' not in bpy.ops.object.modifier_apply(modifier=name):
+                    raise RuntimeError(f'无法在丝袜网格上应用建模修改器：{name}')
+        old_mesh = target.data
+        target.data = work.data
+        for modifier in prefix:
+            target.modifiers.remove(modifier)
+        if old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+
+
 def _matching_body(context, target):
     rig = _armature(target)
     if rig is None or not target.data.vertices:
@@ -1928,7 +2206,7 @@ def _matching_body(context, target):
     return min(matches)[2] if matches and min(matches)[0] <= 0.004 else None
 
 
-def _snapshot_foot_sources(context, target, source, nails):
+def _snapshot_foot_sources(context, target, source, nails, *, materialized=False):
     """Capture the current pose before cutting or modifying the original stocking geometry."""
     inverse = target.matrix_world.inverted_safe()
     depsgraph = context.evaluated_depsgraph_get()
@@ -1947,20 +2225,24 @@ def _snapshot_foot_sources(context, target, source, nails):
             continue
         try:
             coords, triangles, polygons = _mesh_surface(mesh, evaluated.matrix_world, materials)
+            if materialized and not any(mod.show_viewport and _starts_dynamic_stack(mod) for mod in obj.modifiers):
+                # The visible static skin is already in the wrap's rest frame.
+                snapshots.append(([inverse @ point for point in coords], coords, triangles, polygons))
+                continue
             if len(mesh.vertices) == len(rest) and len(mesh.polygons) == len(obj.data.polygons):
                 snapshots.append((rest, coords, triangles, polygons))
                 continue
         finally:
             evaluated.to_mesh_clear()
 
-        # Carry rest coordinates through topology-changing source modifiers, if supported.
-        attr = obj.data.attributes.new('re_silk_source_position', 'FLOAT_VECTOR', 'POINT')
-        attr_name = attr.name
-        try:
+        # Carry rest coordinates through topology-changing source modifiers on a private copy.
+        with _temporary_mesh_copy(context, obj) as work:
+            attr = work.data.attributes.new('re_silk_source_position', 'FLOAT_VECTOR', 'POINT')
+            attr_name = attr.name
             attr.data.foreach_set('vector', [value for point in rest for value in point])
-            obj.data.update()
+            work.data.update()
             depsgraph.update()
-            evaluated = obj.evaluated_get(depsgraph)
+            evaluated = work.evaluated_get(depsgraph)
             mesh = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
             if mesh is not None:
                 try:
@@ -1971,9 +2253,6 @@ def _snapshot_foot_sources(context, target, source, nails):
                         snapshots.append((rest, coords, triangles, polygons))
                 finally:
                     evaluated.to_mesh_clear()
-        finally:
-            obj.data.attributes.remove(obj.data.attributes[attr_name])
-            obj.data.update()
     return snapshots
 
 
@@ -1993,11 +2272,14 @@ def _pull_back_displacement(delta, base_tangent, deformed_tangent, base_normal, 
 
 def _fit_evaluated_feet(context, target, regions, snapshots):
     """Repair the current pose against the actual modifier output, including the cuff cut."""
+    live_subdivision = any(mod.show_viewport and mod.type == 'SUBSURF' for mod in target.modifiers)
+    fit_cage = live_subdivision and _armature(target) is None and any(region.coarse_collar for region in regions)
+    if not fit_cage and any(mod.show_viewport and mod.type in {'MIRROR', 'SUBSURF'} for mod in target.modifiers):
+        print('RE 丝袜: skipped evaluated foot writeback through Mirror or Subdivision')
+        return
+
     mesh = target.data
-    attr = mesh.attributes.new('re_silk_fit_index', 'INT', 'POINT')
-    name = attr.name
     count = len(mesh.vertices)
-    attr.data.foreach_set('value', list(range(1, count + 1)))
     transform = target.matrix_world.to_3x3()
     inverse = transform.inverted_safe()
     rest_coords = [transform @ v.co for v in mesh.vertices]
@@ -2007,9 +2289,11 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
     links = {}
     mutable_weights = {i: w for region in regions for i, w in region.vertices.items()}
     mutable_ids = mutable_weights.keys()
+    base_edges = set()
     neighbors = {i: [] for i in mutable_ids}
     for edge in mesh.edges:
         a, b = edge.vertices
+        base_edges.add((min(a, b), max(a, b)))
         if a in mutable_ids or b in mutable_ids:
             length = (rest_coords[a] - rest_coords[b]).length_squared
             for i, j in ((a, b), (b, a)):
@@ -2019,58 +2303,120 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
                         links[i] = length, j
     depsgraph = context.evaluated_depsgraph_get()
     feet = [(region, _obstacle_surface(region, snapshots), region.directions(transform)) for region in regions]
-    max_passes = 32
-    try:
-        for pass_index in range(max_passes):
-            mesh.update()
-            depsgraph.update()
-            evaluated = target.evaluated_get(depsgraph)
-            deformed = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
-            if deformed is None:
+    if fit_cage:
+        cage_coords, cage_faces, _ = _mesh_surface(mesh, Matrix.Identity(4))
+        feet = [(region, obstacle, directions) for region, obstacle, directions in feet if region.coarse_collar]
+        cage_patches = [[f for f in cage_faces if any(i in region.vertices for i in f)] for region, _, _ in feet]
+        cage_trees = [BVHTree.FromPolygons(cage_coords, patch, all_triangles=True) for patch in cage_patches]
+
+    def measure():
+        mesh.update()
+        depsgraph.update()
+        evaluated = target.evaluated_get(depsgraph)
+        deformed = evaluated.to_mesh(preserve_all_data_layers=True, depsgraph=depsgraph)
+        if deformed is None:
+            return
+        try:
+            attr_eval = deformed.attributes.get(name)
+            if attr_eval is None or attr_eval.domain != 'POINT' or attr_eval.data_type != attr_type:
+                print('RE 丝袜: evaluated foot fit lost its reference data through the modifier stack')
                 return
-            try:
-                attr_eval = deformed.attributes.get(name)
-                if attr_eval is None or attr_eval.domain != 'POINT':
-                    print('RE 丝袜: evaluated foot fit requires vertex IDs through the modifier stack')
-                    return
+            if fit_cage:
+                # A vector reference interpolates through Subdivision and is copied by Mirror.
+                # Parent vertices are located on the cage patch in its original coordinates.
+                anchors = [item.vector.copy() for item in attr_eval.data]
+            else:
                 indices = [item.value - 1 for item in attr_eval.data]
-                coords, faces, _ = _mesh_surface(deformed, evaluated.matrix_world)
-                normal_transform = evaluated.matrix_world.to_3x3().inverted_safe().transposed()
-                outward = [(normal_transform @ v.normal).normalized() for v in deformed.vertices]
                 reverse_indices = {j: i for i, j in enumerate(indices) if 0 <= j < count}
-                correction = {}
-                unresolved = 0
-                for region, obstacle, directions in feet:
+                if (len(reverse_indices) != len(indices) or not mutable_ids <= reverse_indices.keys()
+                        or any((min(indices[a], indices[b]), max(indices[a], indices[b])) not in base_edges
+                               for a, b in (edge.vertices for edge in deformed.edges))):
+                    print('RE 丝袜: skipped evaluated foot writeback without unique base vertex correspondence')
+                    return
+            coords, faces, _ = _mesh_surface(deformed, evaluated.matrix_world)
+            normal_transform = evaluated.matrix_world.to_3x3().inverted_safe().transposed()
+            outward = [(normal_transform @ v.normal).normalized() for v in deformed.vertices]
+            correction = {}
+            quality = []
+            surface = BVHTree.FromPolygons(coords, faces, all_triangles=True)
+            self_intersections = _self_intersection_count(surface, faces)
+            for foot, (region, obstacle, directions) in enumerate(feet):
+                if fit_cage:
+                    mutable = {i: 1.0 for i, point in enumerate(anchors) if region.contains(point, region.axis(point))}
+                    clearance = 0.00008
+                else:
                     mutable = {i: max(0.65, region.vertices[j]) for i, j in enumerate(indices) if j in region.vertices}
-                    changes, violations = _clearance_changes(
-                        coords, faces, mutable, obstacle, directions, 0.000445, verify=False, outward=outward,
-                    )
-                    unresolved += violations
+                    clearance = 0.000445
+                changes, violations = _clearance_changes(
+                    coords, faces, mutable, obstacle, directions, clearance, outward=outward,
+                )
+                quality.append((violations, len(surface.overlap(obstacle[3])) if obstacle[3] else 0))
+                if fit_cage:
                     for i, delta in changes.items():
-                        j = indices[i]
-                        neighbor = links.get(j, (0.0, -1))[1]
-                        k = reverse_indices.get(neighbor)
-                        if k is not None:
-                            deformed_normal = outward[i]
-                            world_delta = _pull_back_displacement(delta, rest_coords[neighbor] - rest_coords[j],
-                                                                  coords[k] - coords[i], rest_normals[j],
-                                                                  deformed_normal)
-                        else:
-                            world_delta = delta
-                        local_delta = inverse @ world_delta
-                        if local_delta.length > 0.00055:
-                            local_delta.length = 0.00055
-                        if j not in correction or local_delta.length_squared > correction[j].length_squared:
-                            correction[j] = local_delta
-            finally:
-                evaluated.to_mesh_clear()
-            if not unresolved:
+                        _, _, face, _ = cage_trees[foot].find_nearest(anchors[i])
+                        if face is None:
+                            continue
+                        depth = min(0.00055, delta.dot(outward[i]))
+                        for j in cage_patches[foot][face]:
+                            if j in region.vertices and depth > correction.get(j, Vector()).length:
+                                correction[j] = (inverse @ rest_normals[j]) * depth
+                    continue
+                for i, delta in changes.items():
+                    j = indices[i]
+                    neighbor = links.get(j, (0.0, -1))[1]
+                    k = reverse_indices.get(neighbor)
+                    if k is not None:
+                        deformed_normal = outward[i]
+                        world_delta = _pull_back_displacement(delta, rest_coords[neighbor] - rest_coords[j],
+                                                              coords[k] - coords[i], rest_normals[j],
+                                                              deformed_normal)
+                    else:
+                        world_delta = delta
+                    local_delta = inverse @ world_delta
+                    if local_delta.length > 0.00055:
+                        local_delta.length = 0.00055
+                    if j not in correction or local_delta.length_squared > correction[j].length_squared:
+                        correction[j] = local_delta
+            return correction, quality, self_intersections
+        finally:
+            evaluated.to_mesh_clear()
+
+    attr_type = 'FLOAT_VECTOR' if fit_cage else 'INT'
+    attr = mesh.attributes.new('re_silk_fit_reference', attr_type, 'POINT')
+    name = attr.name
+    try:
+        if fit_cage:
+            attr.data.foreach_set('vector', [c for point in cage_coords for c in point])
+        else:
+            attr.data.foreach_set('value', list(range(1, count + 1)))
+        state = measure()
+        for _ in range(12 if fit_cage else 31):
+            if state is None:
                 return
-            if not correction or pass_index == max_passes - 1:
-                print(f'RE 丝袜: {unresolved} unresolved evaluated foot clearance constraints')
-                return
-            for i, delta in _diffuse_outward(correction, neighbors, local_normals, mutable_weights, passes=2).items():
-                mesh.vertices[i].co += delta
+            correction, quality, intersections = state
+            if not correction or not any(violations for violations, _ in quality):
+                break
+            changes = _diffuse_outward(correction, neighbors, local_normals, mutable_weights, passes=2)
+            previous = {i: mesh.vertices[i].co.copy() for i in changes}
+            for factor in (1.0, 0.5, 0.25):
+                for i, delta in changes.items():
+                    mesh.vertices[i].co = previous[i] + delta * factor
+                accepted = False
+                try:
+                    trial = measure()
+                    accepted = (trial is not None and trial[2] <= intersections
+                                and all(cv <= pv and ci <= pi for (cv, ci), (pv, pi) in zip(trial[1], quality)))
+                    if accepted:
+                        state = trial
+                        break
+                finally:
+                    if not accepted:
+                        for i, point in previous.items():
+                            mesh.vertices[i].co = point
+            else:
+                break
+        if state is not None and (unresolved := sum(n for n, _ in state[1])):
+            print(f'RE 丝袜: {unresolved} unresolved evaluated foot clearance constraints')
     finally:
         mesh.attributes.remove(mesh.attributes[name])
         mesh.update()
@@ -2091,22 +2437,31 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
     regions = []
     source_obj = source_obj or _matching_body(context, target)
     nail_sources = list(_nearby_nails(target, source_obj)) if target.data.vertices else []
+    prefix = _modeling_prefix(target) if settings.mitten_toe_wrap else []
     obstacles = []
-    if settings.mitten_toe_wrap and (source_obj is not None or _has_deformation(target)
-                                     or any(_has_deformation(obj) for obj, _ in nail_sources)):
+    if settings.mitten_toe_wrap and not prefix and (source_obj is not None or _has_deformation(target)
+                                                   or any(_has_deformation(obj) for obj, _ in nail_sources)):
         obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources)
     if settings.auto_weld_seams or settings.mitten_toe_wrap:
         if target.data.users > 1:
             target.data = target.data.copy()
         if target.data.shape_keys is not None:
             _bake_stocking_shape_keys(target)
+    if prefix:
+        _materialize_modeling_prefix(context, target, prefix)
+        obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources, materialized=True)
     welded = 0
     if settings.auto_weld_seams:
         welded = weld_stocking_seams(target.data)
     wrapped_feet = 0
     filled_holes = 0
     if settings.mitten_toe_wrap:
-        wrapped_feet = wrap_toes_as_mitten(target, regions, nail_sources)
+        source_height = 0.0
+        if prefix and source_obj is not None and obstacles and obstacles[0][0]:
+            # A subdivided selection may have more vertices than the whole source cage.
+            heights = [point.z for point in obstacles[0][0]]
+            source_height = max(heights) - min(heights)
+        wrapped_feet = wrap_toes_as_mitten(target, regions, nail_sources, source=source_obj, source_height=source_height)
     if wrapped_feet == 0:
         filled_holes = fill_foot_holes(target.data)
 
@@ -2533,7 +2888,7 @@ class CYRENE_SILK_PT_main(Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "RE 丝袜"
-    bl_label = "RE 丝袜预设 V2.1"
+    bl_label = "RE 丝袜预设 V2.2"
 
     def draw(self, context):
         layout = self.layout

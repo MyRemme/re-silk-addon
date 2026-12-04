@@ -1,5 +1,6 @@
 # Author: MyRemme
 # Homepage: https://space.bilibili.com/1746890498
+# Repository: https://github.com/MyRemme/re-silk-addon
 
 import math
 import os
@@ -18,6 +19,7 @@ GN_PRE = "RE_丝袜前置记录"
 GN_DRIVE = "RE_丝袜真实物理应变驱动"
 MAT_SHADER_GROUP = "RE_丝袜预设V2"
 AUTHOR_URL = "https://space.bilibili.com/1746890498"
+REPO_URL = "https://github.com/MyRemme/re-silk-addon"
 
 PRESET_MATERIALS = {
     ("BLACK_60D", "EEVEE"): "M_黑丝_60D_EEVEE",
@@ -2925,10 +2927,12 @@ class CYRENE_SILK_PT_main(Panel):
 
         if obj is None or obj.type != "MESH":
             box.label(text="请先选中腿部或复制出的腿脚模型", icon="INFO")
-            footer = layout.row()
+            footer = layout.row(align=True)
             footer.scale_y = 1.15
             uop = footer.operator("wm.url_open", text="作者主页", icon="URL")
             uop.url = AUTHOR_URL
+            rop = footer.operator("wm.url_open", text="GitHub 仓库", icon="URL")
+            rop.url = REPO_URL
             return
 
         drive_mod = get_drive_modifier(obj)
@@ -2985,10 +2989,12 @@ class CYRENE_SILK_PT_main(Panel):
         if drive_mod is not None or get_pre_modifier(obj) is not None:
             ucol.operator("cyrene_silk.remove_setup", text="移除当前物体丝袜修改器", icon="TRASH")
 
-        footer = layout.row()
+        footer = layout.row(align=True)
         footer.scale_y = 1.15
         uop = footer.operator("wm.url_open", text="作者主页", icon="URL")
         uop.url = AUTHOR_URL
+        rop = footer.operator("wm.url_open", text="GitHub 仓库", icon="URL")
+        rop.url = REPO_URL
 
 
 CLASSES = (

@@ -17,7 +17,8 @@ bl_info = {
     "blender": (3, 6, 0),
     "location": "3D 视口 > 侧边栏 (N) > RE 丝袜",
     "description": "跨 Blender 3.6–5.2+ 一键套用 RE_丝袜预设V2 与 RE_ 物理曲率驱动",
-    "doc_url": "https://space.bilibili.com/1746890498",
+    "doc_url": "https://github.com/MyRemme/re-silk-addon",
+    "tracker_url": "https://github.com/MyRemme/re-silk-addon/issues",
     "category": "3D View",
 }
 '''

@@ -15,10 +15,26 @@ V2.3 新增 **渔网袜 / 珠光黑 / 珠光肉 / 马油黑 / 马油肉** 五款
 ## 效果展示
 
 <p align="center">
-  <img src="docs/showcase_1.jpg" alt="效果展示 1" width="46%" />
-  &nbsp;&nbsp;
-  <img src="docs/showcase_2.jpg" alt="效果展示 2" width="46%" />
+  <b>Cycles · 镜头 A</b><br />
+  <img src="docs/showcase_cycles_a.jpg" alt="Cycles 渲染 · 镜头 A · 六款预设对比" width="92%" />
 </p>
+
+<p align="center">
+  <b>Cycles · 镜头 B</b><br />
+  <img src="docs/showcase_cycles_b.jpg" alt="Cycles 渲染 · 镜头 B · 六款预设对比" width="92%" />
+</p>
+
+<p align="center">
+  <b>EEVEE Next · 镜头 A</b><br />
+  <img src="docs/showcase_eevee_a.jpg" alt="EEVEE Next 渲染 · 镜头 A · 六款预设对比" width="92%" />
+</p>
+
+<p align="center">
+  <b>EEVEE Next · 镜头 B</b><br />
+  <img src="docs/showcase_eevee_b.jpg" alt="EEVEE Next 渲染 · 镜头 B · 六款预设对比" width="92%" />
+</p>
+
+> 每张图从左到右、从上到下依次为：黑丝 60D、白丝 15D、渔网袜、珠光黑、珠光肉、马油黑（图注已标注引擎与镜头）。
 
 ---
 

@@ -3,8 +3,10 @@
 # Repository: https://github.com/MyRemme/re-silk-addon
 
 import math
-import os
+from array import array
+from bisect import bisect_right
 from contextlib import contextmanager
+from heapq import heappop, heappush
 
 import bpy
 import bmesh
@@ -14,27 +16,29 @@ from mathutils.kdtree import KDTree
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, PointerProperty
 from bpy.types import Operator, Panel, PropertyGroup
 
+from . import materials
+from .fishnet_uv import solve_periodic_uv
+
 
 GN_PRE = "RE_丝袜前置记录"
 GN_DRIVE = "RE_丝袜真实物理应变驱动"
-MAT_SHADER_GROUP = "RE_丝袜预设V2"
+STOCKING_GAP = "紧贴安全间距 (米)"
+SHEER_GAP = 0.00022
+FISHNET_GAP = 0.00028
+_TOE_CLEARANCE = 0.00020
+MITTEN_CAP_VG = "RE_Mitten_Cap"
+POSE_REFIT_MOD = "RE_Pose_Refit"
+_LEGACY_GAPS = (0.00015, 0.0005, 0.00075)
+_CUFF_CUT_MARGIN = 0.025
+_GLARE_NODE = "RE_Silk_Sparkle_Glare"
+METRIC_UV_VERSION = 2
+METRIC_UV_VERSION_KEY = "re_silk_metric_uv_version"
+FISHNET_UV_VERSION = 1
+FISHNET_UV_VERSION_KEY = "re_silk_fishnet_uv_version"
 AUTHOR_URL = "https://space.bilibili.com/1746890498"
 REPO_URL = "https://github.com/MyRemme/re-silk-addon"
 
-PRESET_MATERIALS = {
-    ("BLACK_60D", "EEVEE"): "M_黑丝_60D_EEVEE",
-    ("BLACK_60D", "CYCLES"): "M_黑丝_60D_Cycles",
-    ("WHITE_15D", "EEVEE"): "M_白丝_15D_EEVEE",
-    ("WHITE_15D", "CYCLES"): "M_白丝_15D_Cycles",
-    ("HEATMAP", "EEVEE"): "M_主曲率可视化热力图",
-    ("HEATMAP", "CYCLES"): "M_主曲率可视化热力图",
-}
-
-PRESET_BLEND_PATH = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "assets",
-    "re_preset.blend",
-)
+PRESET_ITEMS = materials.PRESET_ITEMS
 
 GN_DRIVE_SLIDERS = (
     ("紧贴安全间距 (米)", "紧贴安全间距 (米)"),
@@ -46,22 +50,6 @@ GN_DRIVE_SLIDERS = (
     ("应变平滑扩散迭代", "应变平滑扩散迭代"),
 )
 
-MATERIAL_SLIDERS = (
-    "丝袜颜色",
-    "丹尼尔厚度 (D)",
-    "物理拉伸透肤强度 (全腿)",
-    "边缘掠射变厚强度",
-    "织物粗糙度 (哑光感)",
-    "细密针织凹凸强度",
-    "丝绸高光强度",
-    "袜口顶部高度 %",
-    "袜口罗纹宽度 %",
-    "防脱丝带宽度 %",
-    "受压褶皱强度 (膝窝/脚踝)",
-    "EEVEE防阴影噪点",
-)
-
-
 def resolve_engine(scene, engine_mode):
     if engine_mode == "CYCLES":
         return "CYCLES"
@@ -70,74 +58,62 @@ def resolve_engine(scene, engine_mode):
     return "CYCLES" if scene.render.engine == "CYCLES" else "EEVEE"
 
 
-def get_preset_material_name(preset, engine_key):
-    return PRESET_MATERIALS.get((preset, engine_key), "M_黑丝_60D_EEVEE")
+def _patch_drive_gap(gn_drive):
+    if gn_drive.library is not None or gn_drive.get("re_silk_gn_ver") == "2.4.0":
+        return
+    candidates = [link for link in gn_drive.links if link.from_node.bl_idname == "NodeGroupInput"
+                  and link.from_socket.name == STOCKING_GAP and link.to_node.bl_idname == "ShaderNodeMath"
+                  and link.to_node.operation == "ADD"]
+    link = next((link for link in candidates if link.to_node.name == "Math.005"), None)
+    if link is None:
+        if len(candidates) != 1:
+            return
+        link = candidates[0]
+    gap, target = link.from_socket, link.to_socket
+    x, y = link.to_node.location
+    added = []
+    try:
+        cap = gn_drive.nodes.new("GeometryNodeInputNamedAttribute")
+        added.append(cap)
+        cap.data_type = "FLOAT"
+        cap.inputs["Name"].default_value = MITTEN_CAP_VG
+        cap.location = (x - 660, y - 360)
 
+        inverse = gn_drive.nodes.new("ShaderNodeMath")
+        added.append(inverse)
+        inverse.operation = "SUBTRACT"
+        inverse.label = "Exclude mitten toe cap"
+        inverse.use_clamp = True
+        inverse.inputs[0].default_value = 1.0
+        inverse.location = (x - 440, y - 360)
+        attr = cap.outputs.get("Attribute")
+        gn_drive.links.new(attr if attr is not None else cap.outputs[0], inverse.inputs[1])
 
-def _check_preset_file():
-    if not os.path.isfile(PRESET_BLEND_PATH):
-        raise FileNotFoundError(f"未找到内置预设文件: {PRESET_BLEND_PATH}")
+        masked_gap = gn_drive.nodes.new("ShaderNodeMath")
+        added.append(masked_gap)
+        masked_gap.operation = "MULTIPLY"
+        masked_gap.label = "Fit clearance outside mitten cap"
+        masked_gap.location = (x - 220, y - 360)
+        gn_drive.links.new(gap, masked_gap.inputs[0])
+        gn_drive.links.new(inverse.outputs[0], masked_gap.inputs[1])
+        gn_drive.links.new(masked_gap.outputs[0], target)
+        gn_drive["re_silk_gn_ver"] = "2.4.0"
+    except Exception:
+        for node in reversed(added):
+            gn_drive.nodes.remove(node)
+        if not target.is_linked:
+            gn_drive.links.new(gap, target)
+        raise
 
 
 def ensure_node_groups():
-    _check_preset_file()
-    missing = [name for name in (GN_PRE, GN_DRIVE) if name not in bpy.data.node_groups]
-    if missing:
-        with bpy.data.libraries.load(PRESET_BLEND_PATH, link=False) as (data_from, data_to):
-            avail = set(data_from.node_groups)
-            data_to.node_groups = [n for n in missing if n in avail]
-
-    gn_pre = bpy.data.node_groups.get(GN_PRE)
-    gn_drive = bpy.data.node_groups.get(GN_DRIVE)
-    if gn_pre is None or gn_drive is None:
-        raise RuntimeError(f"未能加载几何节点组: {GN_PRE}, {GN_DRIVE}")
-
+    gn_pre, gn_drive = materials.ensure_library_node_groups((GN_PRE, GN_DRIVE))
+    _patch_drive_gap(gn_drive)
     for ng in (gn_pre, gn_drive):
         if hasattr(ng, "is_modifier"):
             ng.is_modifier = True
         ng.use_fake_user = True
     return gn_pre, gn_drive
-
-
-def _configure_material_engine_flags(mat, mat_name):
-    is_eevee = mat_name.endswith("_EEVEE")
-    if is_eevee:
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = "BLENDED"
-        if hasattr(mat, "use_transparency_overlap"):
-            mat.use_transparency_overlap = False
-        if hasattr(mat, "show_transparent_back"):
-            mat.show_transparent_back = False
-        if hasattr(mat, "use_transparent_shadow"):
-            mat.use_transparent_shadow = False
-        if hasattr(mat, "blend_method"):
-            mat.blend_method = "BLEND"
-        if hasattr(mat, "shadow_method"):
-            mat.shadow_method = "NONE"
-    else:
-        if hasattr(mat, "surface_render_method"):
-            mat.surface_render_method = "DITHERED"
-        if hasattr(mat, "use_transparent_shadow"):
-            mat.use_transparent_shadow = True
-        if hasattr(mat, "blend_method"):
-            mat.blend_method = "HASHED" if "Cycles" in mat_name else "OPAQUE"
-        if hasattr(mat, "shadow_method"):
-            mat.shadow_method = "HASHED" if "Cycles" in mat_name else "OPAQUE"
-
-
-def ensure_material(mat_name):
-    _check_preset_file()
-    mat = bpy.data.materials.get(mat_name)
-    if mat is None:
-        with bpy.data.libraries.load(PRESET_BLEND_PATH, link=False) as (data_from, data_to):
-            if mat_name in data_from.materials:
-                data_to.materials = [mat_name]
-        mat = bpy.data.materials.get(mat_name)
-    if mat is None:
-        raise RuntimeError(f"未能加载材质: {mat_name}")
-    mat.use_fake_user = True
-    _configure_material_engine_flags(mat, mat_name)
-    return mat
 
 
 def _get_gn_socket_id(ng, socket_name):
@@ -386,25 +362,62 @@ def _nearby_nails(target, source=None):
     """Yield nail meshes and optional material filters, using the target's rest coordinates."""
     inverse = target.matrix_world.inverted_safe()
     bottom = min(v.co.z for v in target.data.vertices)
+    foot = [v.co for v in target.data.vertices if v.co.z <= bottom + 0.16]
+    xmin, xmax = min(p.x for p in foot) - 0.035, max(p.x for p in foot) + 0.035
+    ymin, ymax = min(p.y for p in foot) - 0.035, max(p.y for p in foot) + 0.035
+    zmin, zmax = bottom - 0.03, bottom + 0.18
     rig = _armature(target)
+    view_layer = getattr(bpy.context, 'view_layer', None)
+    collision_keys = ('mmd_tools_rigid', 'rigid', 'collider', 'collision', 'hitbox')
+    accessory_keys = (
+        'shoe', 'boot', 'heel', 'sandal', 'sock', 'stocking', 'ring', 'band', 'strap', 'cloth',
+        'dress', 'skirt', 'pant', 'belt', 'bow', 'flower', 'metal', 'hair', 'tail', 'body', 'skin', 'leg',
+        '鞋', '靴', '袜', '环', '带', '裙', '衣', '饰', '花', '结',
+    )
+
+    def overlaps(point):
+        return xmin <= point.x <= xmax and ymin <= point.y <= ymax and zmin <= point.z <= zmax
+
     for obj in bpy.data.objects:
         if obj in (target, source) or obj.type != 'MESH' or not obj.data.vertices:
             continue
-        if obj.hide_viewport and obj.hide_render:
+        if (obj.hide_viewport or obj.hide_render or obj.rigid_body is not None
+                or obj.display_type in {'WIRE', 'BOUNDS'}
+                or getattr(obj, 'mmd_type', 'NONE') not in ('NONE', 'MESH', '')):
+            continue
+        material_names = [mat.name.lower() for mat in obj.data.materials if mat is not None]
+        if (any(key in name for name in material_names for key in collision_keys)
+                or any(key in collection.name.lower() for collection in obj.users_collection
+                       for key in ('rigidbody', 'collider'))):
+            continue
+        if view_layer is not None and obj.name in view_layer.objects and not obj.visible_get(view_layer=view_layer):
             continue
         obj_rig = _armature(obj)
         if obj_rig is not None and obj_rig != rig:
             continue
         materials = _nail_materials(obj.data)
-        named = any(k in obj.name.lower() for k in ('nail', '趾甲', '指甲', '爪'))
-        if named or len(obj.data.vertices) < 2000:
-            transform = inverse @ obj.matrix_world
-            heights = [(transform @ v.co).z for v in obj.data.vertices]
-            if min(heights) >= bottom - 0.03 and max(heights) <= bottom + 0.18:
+        name = obj.name.lower()
+        named = any(key in name for key in ('nail', '趾甲', '指甲', '爪'))
+        explicit = named or bool(materials)
+        if not explicit and (
+            (rig is not None and obj_rig != rig) or len(obj.data.vertices) >= 1200
+            or any(key in name for key in accessory_keys)
+            or any(key in mat_name for mat_name in material_names for key in accessory_keys)
+        ):
+            continue
+        transform = inverse @ obj.matrix_world
+        points = [transform @ v.co for v in obj.data.vertices]
+        if explicit:
+            relevant = points if named else (points[index] for face in obj.data.polygons
+                                              if face.material_index in materials for index in face.vertices)
+            if any(overlaps(point) for point in relevant):
+                yield obj, None if named else materials
+            continue
+        heights = [point.z for point in points]
+        low, high = min(heights), max(heights)
+        if low >= bottom - 0.015 and high <= bottom + 0.10 and high - low <= 0.055:
+            if any(overlaps(point) for point in points):
                 yield obj, None
-                continue
-        if materials:
-            yield obj, materials
 
 
 def _mesh_surface(mesh, transform, materials=None):
@@ -1125,9 +1138,6 @@ def _section_hull(edges, t):
     return _convex_section(intersections)
 
 
-_TOE_CLEARANCE = 0.00035
-
-
 def _section_planes(hull, clearance=_TOE_CLEARANCE):
     """Offset the supporting lines of a convex section by the rest clearance."""
     planes = []
@@ -1802,8 +1812,7 @@ def wrap_toes_as_mitten(target, regions=None, nail_sources=None, *, source=None,
                          for face in island]
         if covered_nails:
             bmesh.ops.delete(bm, geom=covered_nails, context='FACES')
-        # GN Drive provides the rear of the transition with its base clearance.
-        # Audit the full blend after that modifier and deformation have run.
+        # Retain the transition weights for deformation masks and evaluated fitting.
         region.start = region.transition_start
         completed.append((region, mutable))
 
@@ -1888,6 +1897,646 @@ def ensure_stocking_uv(mesh):
     return True
 
 
+def _connected_components(items, neighbors):
+    unseen = set(items)
+    for seed in items:
+        if seed not in unseen:
+            continue
+        unseen.remove(seed)
+        component = [seed]
+        for item in component:
+            for neighbor in neighbors(item):
+                if neighbor in unseen:
+                    unseen.remove(neighbor)
+                    component.append(neighbor)
+        yield component
+
+
+def _vertex_neighbors(vert):
+    return (edge.other_vert(vert) for edge in vert.link_edges if edge.link_faces)
+
+
+def _stocking_seam_path(start, end, allowed, penalty, edges=None):
+    """Trace a single non-branching chain through the lowest-cost edges."""
+    costs = {start: 0.0}
+    parents = {}
+    queue = [(0.0, start.index, start)]
+    while queue:
+        cost, _, vert = heappop(queue)
+        if vert == end:
+            path = []
+            while vert != start:
+                edge = parents[vert]
+                path.append(edge)
+                vert = edge.other_vert(vert)
+            return path
+        if cost > costs[vert]:
+            continue
+        for edge in vert.link_edges:
+            other = edge.other_vert(vert)
+            if other not in allowed or not edge.link_faces or (edges is not None and edge not in edges):
+                continue
+            step = max(edge.calc_length(), 1e-8) * (1.0 + (penalty[vert] + penalty[other]) * 0.5)
+            total = cost + step
+            if total < costs.get(other, math.inf):
+                costs[other] = total
+                parents[other] = edge
+                heappush(queue, (total, other.index, other))
+    return []
+
+
+def _trace_sock_seam(leg, z_min, span, edges=None, top_boundary=None):
+    ankle = z_min + 0.16 * span
+    foot = [v for v in leg if v.co.z <= ankle]
+    if len(foot) < 3:
+        return
+    foot_set = set(foot)
+    above_ankle = [v for v in leg if ankle < v.co.z <= z_min + 0.30 * span]
+    ankle_verts = above_ankle or sorted(leg, key=lambda v: abs(v.co.z - ankle))[:max(3, len(leg) // 12)]
+    center = sum((v.co.xy for v in ankle_verts), Vector((0.0, 0.0))) / len(ankle_verts)
+    toe_band = [v for v in foot if v.co.z <= z_min + 0.15 * span]
+    toe_tip = max(toe_band, key=lambda v: (v.co.xy - center).length_squared)
+    forward = toe_tip.co.xy - center
+    if forward.length < 1e-6:
+        forward = Vector((0.0, -1.0))
+    forward.normalize()
+    sideways = Vector((-forward.y, forward.x))
+    # Estimate the center and surface extents at each height and along the bottom of the foot.
+    projection = {v: ((v.co.xy - center).dot(sideways), (v.co.xy - center).dot(forward)) for v in leg}
+    height_bands = {}
+    sole_bands = {}
+    band_size = max(span * 0.035, 1e-6)
+    sole_band_size = band_size * 0.5
+    for vert, (side, along) in projection.items():
+        height_bands.setdefault(int((vert.co.z - z_min) / band_size), []).append((side, along))
+        if vert in foot_set:
+            sole_bands.setdefault(math.floor(along / sole_band_size), []).append((side, vert.co.z))
+    for bands in (height_bands, sole_bands):
+        for index, points in bands.items():
+            sides, lengths = zip(*points)
+            bands[index] = (min(sides), max(sides), min(lengths), max(lengths))
+
+    back_cost = {}
+    sole_cost = {}
+    underside = set()
+    for vert, (side, along) in projection.items():
+        left, right, back, front = height_bands[int((vert.co.z - z_min) / band_size)]
+        lateral_center = (left + right) * 0.5
+        rear = (along - back) / max(front - back, band_size)
+        lateral = abs(side - lateral_center) / max(right - left, band_size)
+        back_cost[vert] = 30.0 * lateral + 75.0 * rear ** 3
+        if vert in foot_set:
+            left, right, bottom, crest = sole_bands[math.floor(along / sole_band_size)]
+            lateral = abs(side - (left + right) * 0.5) / max(right - left, band_size)
+            rise = max(0.0, (vert.co.z - bottom) / band_size)
+            sole_cost[vert] = 35.0 * lateral + 60.0 * rise ** 2
+            if vert.co.z <= bottom + max(span * 0.008, (crest - bottom) * 0.35):
+                underside.add(vert)
+
+    top_height = max(v.co.z for v in leg)
+    boundary = top_boundary
+    if boundary is None:
+        boundary = [v for v in leg if v.is_boundary and v.co.z >= top_height - band_size]
+    top = min(boundary or [v for v in leg if v.co.z >= top_height - band_size],
+              key=lambda v: back_cost[v] + (top_height - v.co.z) / band_size)
+    heel_start = z_min + 0.04 * span
+    heel_end = z_min + 0.12 * span
+    rear_limit = min(0.0, min(projection[v][1] for v in foot) + band_size)
+    rear_foot = [v for v in foot if projection[v][1] <= rear_limit]
+    heel_verts = [v for v in rear_foot if heel_start <= v.co.z <= heel_end] or rear_foot
+    if not heel_verts:
+        return
+    heel = min(heel_verts, key=lambda v: back_cost[v] + abs(v.co.z - (heel_start + heel_end) * 0.5) / band_size)
+    heel_forward = projection[heel][1]
+    # Restrict the approach to the back of the foot below the ankle.
+    rear_side = {v for v in leg if v not in foot_set or projection[v][1] <= 0.0}
+    other_boundary = set(top_boundary or ()) - {top}
+    rear = _stocking_seam_path(top, heel, rear_side - other_boundary, back_cost, edges)
+    if not rear and top != heel:
+        return
+    rear_vertices = {v for edge in rear for v in edge.verts}
+    rear_heel = {v for v in foot if projection[v][1] <= heel_forward + sole_band_size and v.co.z <= heel.co.z}
+    sole_allowed = ((underside | rear_heel) - rear_vertices - other_boundary) | {heel}
+    # Find the frontmost connected underside. A broad toe band can stop a full row short.
+    def neighbors(vert):
+        return (edge.other_vert(vert) for edge in vert.link_edges
+                if edge.link_faces and (edges is None or edge in edges))
+
+    reachable = next(_connected_components([heel, *(v for v in foot if v in sole_allowed and v != heel)], neighbors))
+    toe_candidates = [v for v in reachable if v in underside] or [heel]
+    tip = max(projection[v][1] for v in toe_candidates)
+    sole_tip = min((v for v in toe_candidates if projection[v][1] >= tip - 0.003 * span),
+                   key=lambda v: sole_cost[v] + (v.co.z - z_min) / band_size)
+    sole = _stocking_seam_path(heel, sole_tip, sole_allowed, sole_cost, edges)
+    return top, list(reversed(rear)) + list(reversed(sole))
+
+
+def _mark_stocking_seam(leg, z_min, span):
+    trace = _trace_sock_seam(leg, z_min, span)
+    for edge in trace[1] if trace else ():
+        edge.seam = True
+
+
+def _mark_metric_stocking_seams(mesh):
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        bm.verts.index_update()
+        for edge in bm.edges:
+            edge.seam = False
+        for island in _connected_components(list(bm.verts), _vertex_neighbors):
+            z_min = min(v.co.z for v in island)
+            span = max(v.co.z for v in island) - z_min
+            if len(island) < 8 or span < 1e-6:
+                continue
+            # Pelvis meshes join left and right at the top. Detect the two lower legs first.
+            lower = [v for v in island if v.co.z <= z_min + 0.50 * span]
+            legs = [part for part in _connected_components(lower, _vertex_neighbors)
+                    if len(part) >= 0.12 * len(lower) and min(v.co.z for v in part) <= z_min + 0.15 * span]
+            if len(legs) < 2:
+                _mark_stocking_seam(island, z_min, span)
+                continue
+            centers = [sum(v.co.x for v in part) / len(part) for part in legs]
+            for vert in island:
+                if vert.co.z > z_min + 0.50 * span:
+                    index = min(range(len(legs)), key=lambda i: abs(vert.co.x - centers[i]))
+                    legs[index].append(vert)
+            for leg in legs:
+                _mark_stocking_seam(leg, z_min, span)
+        bm.edges.index_update()
+        for edge in bm.edges:
+            mesh.edges[edge.index].use_seam = edge.seam
+    finally:
+        bm.free()
+
+
+def _align_stocking_uv(uv_points, rest_points, indices, scale=1.0):
+    """Align increasing V with height, weighting repeated face corners."""
+    count = len(indices)
+    center_u = sum(uv_points[i][0] for i in indices) / count
+    center_v = sum(uv_points[i][1] for i in indices) / count
+    center_z = sum(rest_points[i][2] for i in indices) / count
+    cov_u = sum((uv_points[i][0] - center_u) * (rest_points[i][2] - center_z) for i in indices)
+    cov_v = sum((uv_points[i][1] - center_v) * (rest_points[i][2] - center_z) for i in indices)
+    angle = math.atan2(cov_u, cov_v)
+    cos_angle, sin_angle = scale * math.cos(angle), scale * math.sin(angle)
+    return [(center_u + cos_angle * (u - center_u) - sin_angle * (v - center_v),
+             center_v + sin_angle * (u - center_u) + cos_angle * (v - center_v)) for u, v in uv_points]
+
+
+def _uv_double_area(uv_points, i, j, k):
+    ax, ay = uv_points[i]
+    bx, by = uv_points[j]
+    cx, cy = uv_points[k]
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+
+def _relax_metric_stocking_uv(uv_points, rest_points, triangles):
+    """Fit scale-locked metric triangles with 28 local-global ARAP iterations."""
+    count = len(uv_points)
+    weights = [{} for _ in uv_points]
+    rest_triangles = []
+    signed_area = sum(_uv_double_area(uv_points, *triangle) for triangle in triangles)
+    orientation = 1.0 if signed_area >= 0.0 else -1.0
+    for i, j, k in triangles:
+        ax, ay, az = rest_points[i]
+        bx, by, bz = rest_points[j]
+        cx, cy, cz = rest_points[k]
+        ex, ey, ez = bx - ax, by - ay, bz - az
+        fx, fy, fz = cx - ax, cy - ay, cz - az
+        length = math.hypot(ex, ey, ez)
+        double_area = math.hypot(ey * fz - ez * fy, ez * fx - ex * fz, ex * fy - ey * fx)
+        if length <= 1e-12 or double_area <= 1e-16:
+            continue
+        third_x = (ex * fx + ey * fy + ez * fz) / length
+        third_y = orientation * double_area / length
+        center_x, center_y = (length + third_x) / 3.0, third_y / 3.0
+        centered = ((-center_x, -center_y), (length - center_x, -center_y),
+                    (third_x - center_x, third_y - center_y))
+        edges = []
+        for u, v, dx, dy in ((i, j, -length, 0.0), (j, k, length - third_x, -third_y),
+                             (k, i, third_x, third_y)):
+            weight = max(1e-4, double_area / (2.0 * max(dx * dx + dy * dy, 1e-16)))
+            weights[u][v] = weights[u].get(v, 0.0) + weight
+            weights[v][u] = weights[v].get(u, 0.0) + weight
+            edges.append((u, v, weight * dx, weight * dy))
+        rest_triangles.append(((i, j, k), centered, edges))
+    neighbors = [(i, tuple(row.items()), 1.0 / sum(row.values())) for i, row in enumerate(weights) if row]
+    if not neighbors:
+        return uv_points
+
+    u, v = map(list, zip(*uv_points))
+    center_u, center_v = sum(u) / count, sum(v) / count
+    sweeps = (neighbors, neighbors[::-1])
+    for _ in range(28):
+        rhs_u, rhs_v = [0.0] * count, [0.0] * count
+        for indices, centered, edges in rest_triangles:
+            a = b = 0.0
+            # The rest coordinates sum to zero, so q can be used without subtracting its centroid.
+            for i, (x, y) in zip(indices, centered):
+                a += u[i] * x + v[i] * y
+                b += v[i] * x - u[i] * y
+            norm = math.hypot(a, b)
+            cosine, sine = (a / norm, b / norm) if norm > 1e-12 else (1.0, 0.0)
+            for i, j, wx, wy in edges:
+                du, dv = cosine * wx - sine * wy, sine * wx + cosine * wy
+                rhs_u[i] += du
+                rhs_v[i] += dv
+                rhs_u[j] -= du
+                rhs_v[j] -= dv
+
+        # Several symmetric Gauss-Seidel sweeps propagate correction beyond individual rings.
+        for _ in range(4):
+            for sweep in sweeps:
+                for i, row, inv_weight in sweep:
+                    target_u, target_v = rhs_u[i], rhs_v[i]
+                    for j, weight in row:
+                        target_u += weight * u[j]
+                        target_v += weight * v[j]
+                    u[i] += 1.5 * (target_u * inv_weight - u[i])
+                    v[i] += 1.5 * (target_v * inv_weight - v[i])
+        shift_u, shift_v = center_u - sum(u) / count, center_v - sum(v) / count
+        u = [value + shift_u for value in u]
+        v = [value + shift_v for value in v]
+    return list(zip(u, v))
+
+
+def _metric_uv_coordinates(mesh):
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        uv = bm.loops.layers.uv[materials.UV_MAP]
+
+        def neighbors(face):
+            for loop in face.loops:
+                radial = loop.link_loop_radial_next
+                if radial == loop:
+                    continue
+                a, b = loop[uv].uv, loop.link_loop_next[uv].uv
+                c, d = radial[uv].uv, radial.link_loop_next[uv].uv
+                if radial.vert != loop.vert:
+                    c, d = d, c
+                if (a - c).length_squared <= 1e-12 and (b - d).length_squared <= 1e-12:
+                    yield radial.face
+
+        bm.faces.index_update()
+        coordinates = array('f', [0.0]) * (len(mesh.loops) * 2)
+        for island in _connected_components(list(bm.faces), neighbors):
+            split_vertices = {}
+            uv_points, rest_points, triangles, corners = [], [], [], []
+            for face in island:
+                polygon = mesh.polygons[face.index]
+                if tuple(loop.vert.index for loop in face.loops) != tuple(polygon.vertices):
+                    raise RuntimeError("Stocking UV loop order changed")
+                face_indices = []
+                for loop, corner in zip(face.loops, polygon.loop_indices):
+                    point = tuple(loop[uv].uv)
+                    key = (loop.vert.index, point)
+                    index = split_vertices.get(key)
+                    if index is None:
+                        index = split_vertices[key] = len(uv_points)
+                        uv_points.append(point)
+                        rest_points.append(tuple(loop.vert.co))
+                    face_indices.append(index)
+                    corners.append((corner, index))
+                triangles.extend((face_indices[0], j, k) for j, k in zip(face_indices[1:], face_indices[2:]))
+
+            area_3d = sum(face.calc_area() for face in island)
+            area_uv = sum(abs(_uv_double_area(uv_points, *triangle)) for triangle in triangles) * 0.5
+            if area_uv <= 1e-12:
+                raise RuntimeError("Degenerate stocking UV island")
+            scale = math.sqrt(area_3d / max(area_uv, 1e-8))
+            indices = [index for _, index in corners]
+            uv_points = _align_stocking_uv(uv_points, rest_points, indices, scale)
+            uv_points = _relax_metric_stocking_uv(uv_points, rest_points, triangles)
+            uv_points = _align_stocking_uv(uv_points, rest_points, indices)
+            for corner, index in corners:
+                coordinates[2 * corner], coordinates[2 * corner + 1] = uv_points[index]
+        return coordinates
+    finally:
+        bm.free()
+
+
+def _scale_baked_stocking_mesh(context, obj):
+    transform = obj.matrix_world.to_3x3()
+    scale = context.scene.unit_settings.scale_length or 1.0
+    local_metric = obj.matrix_world.to_quaternion().inverted().to_matrix() @ transform
+    mesh = obj.data.copy()
+    mesh.transform((local_metric * scale).to_4x4())
+    return mesh
+
+
+def _unwrap_metric_stocking_uv(context, obj):
+    view_objects = context.view_layer.objects
+    selected = tuple(context.selected_objects)
+    active = view_objects.active
+    tool_settings = context.scene.tool_settings
+    uv_sync = tool_settings.use_uv_select_sync
+    temp_mesh = _scale_baked_stocking_mesh(context, obj)
+    temp_obj = None
+    try:
+        _mark_metric_stocking_seams(temp_mesh)
+        for layer in list(temp_mesh.uv_layers):
+            temp_mesh.uv_layers.remove(layer)
+        temp_mesh.uv_layers.active = temp_mesh.uv_layers.new(name=materials.UV_MAP, do_init=False)
+        temp_obj = bpy.data.objects.new("RE Metric UV", temp_mesh)
+        context.scene.collection.objects.link(temp_obj)
+        context.view_layer.update()
+        for other in selected:
+            other.select_set(False)
+        temp_obj.select_set(True)
+        view_objects.active = temp_obj
+        tool_settings.use_uv_select_sync = True
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.reveal()
+        bpy.ops.mesh.select_all(action="SELECT")
+        if "FINISHED" not in bpy.ops.uv.unwrap(method="ANGLE_BASED", correct_aspect=False, margin=0.02):
+            raise RuntimeError("Angle-based unwrap cancelled")
+        bpy.ops.object.mode_set(mode="OBJECT")
+        return _metric_uv_coordinates(temp_mesh)
+    finally:
+        try:
+            if temp_obj is not None:
+                if temp_obj.mode == "EDIT":
+                    bpy.ops.object.mode_set(mode="OBJECT")
+                bpy.data.objects.remove(temp_obj, do_unlink=True)
+            bpy.data.meshes.remove(temp_mesh)
+        finally:
+            tool_settings.use_uv_select_sync = uv_sync
+            for other in selected:
+                other.select_set(True)
+            view_objects.active = active
+
+
+def ensure_metric_stocking_uv(context, obj, force=False):
+    """Write meter-scaled loop UVs while preserving the source UV layers and seams."""
+    mesh = obj.data
+    layers = mesh.uv_layers
+    has_metric_uv = materials.UV_MAP in layers
+    if not force and has_metric_uv and mesh.get(METRIC_UV_VERSION_KEY) == METRIC_UV_VERSION:
+        return False
+    restore_edit = context.mode == "EDIT_MESH"
+    if restore_edit:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        active_index = layers.active_index
+        render_layer = next((layer.name for layer in layers if layer.active_render), None)
+        coordinates = None
+        if len(mesh.polygons) >= 16 and context.mode == "OBJECT":
+            try:
+                coordinates = _unwrap_metric_stocking_uv(context, obj)
+            except (RuntimeError, TypeError, ValueError):
+                pass
+        relaxed = coordinates is not None
+        if coordinates is None:
+            if has_metric_uv and not force:
+                return False
+            coordinates = array('f', [0.0]) * (len(mesh.loops) * 2)
+            source = layers.get("Stocking_UV") or layers.active
+            if source is not None:
+                if hasattr(source, "uv"):
+                    source.uv.foreach_get("vector", coordinates)
+                else:
+                    source.data.foreach_get("uv", coordinates)
+        layer = layers.get(materials.UV_MAP) or layers.new(name=materials.UV_MAP, do_init=False)
+        if hasattr(layer, "uv"):
+            layer.uv.foreach_set("vector", coordinates)
+        else:
+            layer.data.foreach_set("uv", coordinates)
+        if render_layer is not None:
+            layers[render_layer].active_render = True
+        if len(layers) > 1:
+            layers.active_index = active_index
+        if relaxed or len(mesh.polygons) < 16:
+            mesh[METRIC_UV_VERSION_KEY] = METRIC_UV_VERSION
+        elif METRIC_UV_VERSION_KEY in mesh:
+            del mesh[METRIC_UV_VERSION_KEY]
+        mesh.update()
+    finally:
+        if restore_edit:
+            bpy.ops.object.mode_set(mode="EDIT")
+    return True
+
+
+def _fishnet_leg_charts(bm):
+    """Partition joined legs along the sagittal plane, keeping each source face intact."""
+    islands = list(_connected_components(list(bm.verts), _vertex_neighbors))
+    centers = [(min(v.co.x for v in island) + max(v.co.x for v in island)) * 0.5 for island in islands]
+    mid_x = (min(centers) + max(centers)) * 0.5 if centers else 0.0
+    for island, center in zip(islands, centers):
+        faces = sorted({face for vert in island for face in vert.link_faces}, key=lambda face: face.index)
+        if not faces:
+            continue
+        bottom = min(v.co.z for v in island)
+        span = max(v.co.z for v in island) - bottom
+        legs = None
+        for fraction in (0.50, 0.40, 0.60, 0.30):
+            lower = [v for v in island if v.co.z <= bottom + fraction * span]
+            parts = [part for part in _connected_components(lower, _vertex_neighbors)
+                     if len(part) >= max(4, 0.15 * len(lower))
+                     and min(v.co.z for v in part) <= bottom + 0.22 * span]
+            if span > 1e-6 and len(parts) == 2:
+                legs = sorted(parts, key=lambda part: sum(v.co.x for v in part) / len(part))
+                break
+        if legs is None:
+            yield faces, -1.0 if center > mid_x else 1.0
+            continue
+        left, right = (sum(v.co.x for v in part) / len(part) for part in legs)
+        split = (left + right) * 0.5
+        sides = {vert: side for side, part in enumerate(legs) for vert in part}
+        halves = ([], [])
+        for face in faces:
+            votes = [sides[vert] for vert in face.verts if vert in sides]
+            if votes and all(vote == votes[0] for vote in votes):
+                side = votes[0]
+            else:
+                side = int(face.calc_center_median().x > split)
+            halves[side].append(face)
+        for half, sign in zip(halves, (1.0, -1.0)):
+            for part in _connected_components(half, lambda face: (other for edge in face.edges
+                                                                   for other in edge.link_faces)):
+                yield part, sign
+
+
+def _fishnet_centerline(verts, bottom, span):
+    bands = {}
+    for vert in verts:
+        bands.setdefault(int((vert.co.z - bottom) / max(span * 0.035, 1e-8)), []).append(vert.co)
+    profile = []
+    height = 0.0
+    for _, band in sorted(bands.items()):
+        low_x, high_x = min(p.x for p in band), max(p.x for p in band)
+        low_y, high_y = min(p.y for p in band), max(p.y for p in band)
+        z = sum(p.z for p in band) / len(band)
+        center = Vector(((low_x + high_x) * 0.5, (low_y + high_y) * 0.5))
+        circumference = math.pi * max(1e-5, math.hypot(high_x - low_x, high_y - low_y) / math.sqrt(2.0))
+        if profile:
+            last_z, _, last_circumference, _ = profile[-1]
+            height += (z - last_z) * 2.0 / (circumference + last_circumference)
+        profile.append((z, center, circumference, height))
+    levels = [row[0] for row in profile]
+
+    def sample(z):
+        upper = bisect_right(levels, z)
+        if upper == 0 or upper == len(profile):
+            level, center, circumference, height = profile[0 if upper == 0 else -1]
+            return center, height + (z - level) / circumference
+        lo, low_center, _, low_height = profile[upper - 1]
+        hi, high_center, _, high_height = profile[upper]
+        fraction = (z - lo) / (hi - lo)
+        return low_center.lerp(high_center, fraction), low_height + fraction * (high_height - low_height)
+
+    return sample
+
+
+def _fishnet_chart_seam(verts, edges, boundary, bottom, span, radial):
+    def border_neighbors(vert):
+        return (edge.other_vert(vert) for edge in vert.link_edges if edge in boundary)
+
+    border_verts = sorted({vert for edge in boundary for vert in edge.verts}, key=lambda vert: vert.index)
+    rings = list(_connected_components(border_verts, border_neighbors))
+    if not rings or span <= 1e-8:
+        raise ValueError("Fishnet chart has no open cuff")
+    rings.sort(key=lambda ring: sum(v.co.z for v in ring) / len(ring), reverse=True)
+    top = max(v.co.z for v in verts)
+    cuff = [v for v in rings[0] if v.co.z >= top - 0.07 * span] or rings[0]
+    bottom_ring = next((ring for ring in reversed(rings[1:])
+                        if max(v.co.z for v in ring) < bottom + 0.35 * span), None)
+    rear_cost = {vert: 10.0 * (1.0 - radial[vert].normalized().y) for vert in verts}
+    trace = None
+    if bottom_ring is None:
+        trace = _trace_sock_seam(verts, bottom, span, edges - boundary, cuff)
+        if trace:
+            start, path = trace
+            if any(vert in border_verts and vert != start for edge in path for vert in edge.verts):
+                trace = None
+    if not trace:
+        start = min(cuff, key=lambda vert: rear_cost[vert] + (top - vert.co.z) / span)
+        if bottom_ring is not None:
+            end = min(bottom_ring, key=rear_cost.get)
+        else:
+            sole = [vert for vert in verts if vert.co.z <= bottom + 0.045 * span and vert not in border_verts]
+            if not sole:
+                raise ValueError("Fishnet chart has no toe pole")
+            end = min(sole, key=lambda vert: vert.co.y + 2.0 * (vert.co.z - bottom))
+            for vert in verts:
+                if vert.co.z < bottom + 0.12 * span:
+                    blend = min(1.0, (vert.co.z - bottom) / (0.12 * span))
+                    rear_cost[vert] = blend * rear_cost[vert] + 12.0 * blend * (1.0 - blend)
+        allowed = (set(verts) - set(border_verts)) | {start, end}
+        path = list(reversed(_stocking_seam_path(start, end, allowed, rear_cost, edges - boundary)))
+    else:
+        start, path = trace
+    chain = [start]
+    for edge in path:
+        chain.append(edge.other_vert(chain[-1]))
+    if len(chain) < 2:
+        raise ValueError("Fishnet seam could not reach the foot")
+    return chain, chain[-1] if bottom_ring is None else None
+
+
+def _fishnet_chart_coordinates(faces, sign, loop_triangles):
+    verts = sorted({vert for face in faces for vert in face.verts}, key=lambda vert: vert.index)
+    local = {vert.index: index for index, vert in enumerate(verts)}
+    points = [tuple(vert.co) for vert in verts]
+    mesh_triangles = [triangle for face in faces for triangle in loop_triangles[face.index]]
+    triangles = [tuple(local[index] for index in triangle.vertices) for triangle in mesh_triangles]
+    bottom_index = min(range(len(points)), key=lambda index: points[index][2])
+    bottom = points[bottom_index][2]
+    span = max(point[2] for point in points) - bottom
+    centerline = _fishnet_centerline(verts, bottom, span)
+    samples = [centerline(vert.co.z) for vert in verts]
+    radial = {vert: vert.co.xy - center for vert, (center, _) in zip(verts, samples)}
+    initial_u = [(sign * math.atan2(-radial[vert].x, radial[vert].y) / math.tau) % 1.0 for vert in verts]
+    initial_v = [height - samples[bottom_index][1] for _, height in samples]
+    face_set = set(faces)
+    edges = {edge for face in faces for edge in face.edges}
+    boundary = {edge for edge in edges if sum(face in face_set for face in edge.link_faces) == 1}
+    try:
+        if len(faces) < 8:
+            raise ValueError("Too few faces for conformal fishnet UVs")
+        chain, pole = _fishnet_chart_seam(verts, edges, boundary, bottom, span, radial)
+        anchor = pole or min((vert for edge in boundary for vert in edge.verts), key=lambda vert: vert.co.z)
+        coordinates = solve_periodic_uv(points, triangles, [local[vert.index] for vert in chain],
+                                        initial_u, initial_v, local[anchor.index],
+                                        local[pole.index] if pole is not None else None)
+    except (ArithmeticError, KeyError, ValueError):
+        references = {}
+        coordinates = []
+        for triangle, indices in zip(mesh_triangles, triangles):
+            reference = references.setdefault(triangle.polygon_index, initial_u[indices[0]])
+            coordinates.append(tuple((initial_u[index] + round(reference - initial_u[index]), initial_v[index])
+                                     for index in indices))
+    return mesh_triangles, coordinates
+
+
+def _unwrap_fishnet_stocking_uv(context, obj):
+    temp_mesh = _scale_baked_stocking_mesh(context, obj)
+    bm = bmesh.new()
+    try:
+        temp_mesh.calc_loop_triangles()
+        loop_triangles = [[] for _ in temp_mesh.polygons]
+        for triangle in temp_mesh.loop_triangles:
+            loop_triangles[triangle.polygon_index].append(triangle)
+        bm.from_mesh(temp_mesh)
+        bm.verts.index_update()
+        bm.faces.index_update()
+        coordinates = array('f', [0.0]) * (len(temp_mesh.loops) * 2)
+        counts = [0] * len(temp_mesh.loops)
+        for faces, sign in _fishnet_leg_charts(bm):
+            triangles, chart_uv = _fishnet_chart_coordinates(faces, sign, loop_triangles)
+            for triangle, corners in zip(triangles, chart_uv):
+                for corner, (angle, height) in zip(triangle.loops, corners):
+                    count = counts[corner]
+                    if count:
+                        angle = (coordinates[2 * corner] * count + angle) / (count + 1)
+                    coordinates[2 * corner], coordinates[2 * corner + 1] = angle, height
+                    counts[corner] += 1
+        return coordinates
+    finally:
+        bm.free()
+        bpy.data.meshes.remove(temp_mesh)
+
+
+def ensure_fishnet_stocking_uv(context, obj, force=False):
+    """Write periodic fishnet UVs while preserving the active and render UV layers."""
+    mesh = obj.data
+    layers = mesh.uv_layers
+    if not force and materials.FISHNET_UV_MAP in layers and mesh.get(FISHNET_UV_VERSION_KEY) == FISHNET_UV_VERSION:
+        return False
+    restore_edit = context.mode == "EDIT_MESH"
+    if restore_edit:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        active_index = layers.active_index
+        render_layer = next((layer.name for layer in layers if layer.active_render), None)
+        try:
+            coordinates = _unwrap_fishnet_stocking_uv(context, obj)
+        except (RuntimeError, TypeError, ValueError):
+            coordinates = array('f', [0.0]) * (len(mesh.loops) * 2)
+            source = layers.get(materials.UV_MAP) or layers.active
+            if source is not None:
+                if hasattr(source, "uv"):
+                    source.uv.foreach_get("vector", coordinates)
+                else:
+                    source.data.foreach_get("uv", coordinates)
+        layer = layers.get(materials.FISHNET_UV_MAP) or layers.new(name=materials.FISHNET_UV_MAP, do_init=False)
+        if hasattr(layer, "uv"):
+            layer.uv.foreach_set("vector", coordinates)
+        else:
+            layer.data.foreach_set("uv", coordinates)
+        if render_layer is not None:
+            layers[render_layer].active_render = True
+        if len(layers) > 1:
+            layers.active_index = active_index
+        mesh[FISHNET_UV_VERSION_KEY] = FISHNET_UV_VERSION
+        mesh.update()
+    finally:
+        if restore_edit:
+            bpy.ops.object.mode_set(mode="EDIT")
+    return True
+
+
 def clear_object_split_normals(context, obj):
     mesh = obj.data
     if not getattr(mesh, "has_custom_normals", False):
@@ -1936,7 +2585,82 @@ def _find_matching_body_corrective_smooth(obj):
     return None
 
 
-def setup_modifiers(obj, gn_pre, gn_drive, regions=()):
+def _ensure_mitten_cap_group(obj, regions=()):
+    previous = obj.vertex_groups.get(MITTEN_CAP_VG)
+    if regions:
+        weights = [(index, weight) for region in regions for index, weight in region.vertices.items()]
+    elif previous is None and obj.mode != "EDIT":
+        # V2.3 stored the same falloff for stockings using global corrective smoothing.
+        legacy = obj.vertex_groups.get("RE_CorrectiveSmooth")
+        if legacy is None:
+            return
+        weights = [(vertex.index, group.weight) for vertex in obj.data.vertices for group in vertex.groups
+                   if group.group == legacy.index]
+    else:
+        return
+    if previous is not None:
+        obj.vertex_groups.remove(previous)
+    cap = obj.vertex_groups.new(name=MITTEN_CAP_VG)
+    for index, weight in weights:
+        cap.add([index], weight, "REPLACE")
+
+
+def _pose_refit_source(context, obj):
+    refit = obj.modifiers.get(POSE_REFIT_MOD)
+    if refit is not None and refit.type == "SHRINKWRAP" and refit.target is not None:
+        return refit.target
+    source = bpy.data.objects.get(obj.get("re_silk_source_body", ""))
+    if source is not None and source != obj and source.type == "MESH":
+        return source
+    return _matching_body(context, obj)
+
+
+def _position_pose_refit(obj, refit):
+    modifiers = obj.modifiers
+    pre = get_pre_modifier(obj)
+    if pre is not None and modifiers[0] != pre:
+        modifiers.move(_find_mod_index(obj, pre), 0)
+    drive = get_drive_modifier(obj)
+    last_index = len(modifiers) - 1
+    if drive is not None and modifiers[last_index] != drive:
+        modifiers.move(_find_mod_index(obj, drive), last_index)
+
+    last_deform = max((i for i, mod in enumerate(modifiers) if mod.type in {"ARMATURE", "CORRECTIVE_SMOOTH"}),
+                      default=0 if pre is not None else -1)
+    refit_index = _find_mod_index(obj, refit)
+    destination = last_deform + (refit_index > last_deform)
+    if refit_index != destination:
+        modifiers.move(refit_index, destination)
+
+    # Keep refit on the cage even if subdivision was previously placed before deformation.
+    for mod in reversed(list(modifiers)[:destination]):
+        if mod.type == "SUBSURF":
+            modifiers.move(_find_mod_index(obj, mod), _find_mod_index(obj, refit))
+
+
+def _add_pose_refit(obj, source, enabled):
+    obj["re_silk_source_body"] = source.name
+    mod = obj.modifiers.new(name=POSE_REFIT_MOD, type="SHRINKWRAP")
+    mod.target = source
+    mod.wrap_method = "NEAREST_SURFACEPOINT"
+    mod.wrap_mode = "OUTSIDE_SURFACE"
+    mod.offset = 0.0
+    if MITTEN_CAP_VG in obj.vertex_groups:
+        mod.vertex_group = MITTEN_CAP_VG
+        mod.invert_vertex_group = True
+    mod.show_viewport = mod.show_render = bool(enabled)
+    _position_pose_refit(obj, mod)
+    return mod
+
+
+def setup_modifiers(obj, gn_pre, gn_drive, regions=(), source_obj=None, enable_pose_refit=True):
+    if source_obj is None:
+        source_obj = _pose_refit_source(bpy.context, obj)
+    _ensure_mitten_cap_group(obj, regions)
+    previous_gap = get_gn_input_value(get_drive_modifier(obj), STOCKING_GAP)
+    previous_refit = obj.modifiers.get(POSE_REFIT_MOD)
+    if previous_refit is not None:
+        obj.modifiers.remove(previous_refit)
     for m in list(obj.modifiers):
         if m.type == "NODES":
             ng_name = m.node_group.name if m.node_group else ""
@@ -1989,7 +2713,7 @@ def setup_modifiers(obj, gn_pre, gn_drive, regions=()):
     m_drive = obj.modifiers.new(name=GN_DRIVE, type="NODES")
     m_drive.node_group = gn_drive
 
-    set_gn_input_value(m_drive, "紧贴安全间距 (米)", 0.0005)
+    set_gn_input_value(m_drive, STOCKING_GAP, SHEER_GAP if previous_gap is None else previous_gap)
 
     idx_pre = _find_mod_index(obj, m_pre)
     if idx_pre > 0:
@@ -2006,20 +2730,14 @@ def setup_modifiers(obj, gn_pre, gn_drive, regions=()):
             if idx_cs != target_cs_idx:
                 obj.modifiers.move(idx_cs, target_cs_idx)
 
-    idx_drive = _find_mod_index(obj, m_drive)
-    last_idx = len(obj.modifiers) - 1
-    if idx_drive != -1 and idx_drive != last_idx:
-        obj.modifiers.move(idx_drive, last_idx)
-
-    if _armature(obj) is None:
+    if source_obj is not None and source_obj != obj and source_obj.type == "MESH":
+        _add_pose_refit(obj, source_obj, enable_pose_refit)
+    elif _armature(obj) is None:
         last_subdivision = max((i for i, m in enumerate(obj.modifiers)
-                                if m.type == 'SUBSURF' and m.show_viewport), default=-1)
+                                if m.type == "SUBSURF" and m.show_viewport), default=-1)
         if last_subdivision >= 0:
-            # Subdivision interpolates the recorded face area onto its child
-            # faces. Record the reference on the limit surface so that the
-            # change in tessellation doesn't turn into compression wrinkles.
-            idx_pre = _find_mod_index(obj, m_pre)
-            obj.modifiers.move(idx_pre, last_subdivision + (idx_pre > last_subdivision))
+            # For standalone static cages, record reference area after subdivision.
+            obj.modifiers.move(0, last_subdivision)
 
     return m_pre, m_drive
 
@@ -2046,7 +2764,7 @@ def _get_shader_group_from_material(mat):
     if mat is None or mat.node_tree is None:
         return None
     for n in mat.node_tree.nodes:
-        if n.bl_idname == "ShaderNodeGroup" and n.node_tree and n.node_tree.name.startswith(MAT_SHADER_GROUP):
+        if n.bl_idname == "ShaderNodeGroup" and n.node_tree and n.node_tree.name.startswith(materials.SHADER_GROUP_PREFIX):
             return n
     return None
 
@@ -2062,9 +2780,9 @@ def sync_cuff_cut_to_material(obj, drive_mod, mat):
     if drive_mod is None or mat is None:
         return None
     gnode = _get_shader_group_from_material(mat)
-    if gnode is not None and "袜口顶部高度 %" in gnode.inputs:
-        mat_top = float(gnode.inputs["袜口顶部高度 %"].default_value)
-        cut_val = min(1.0, mat_top + 0.015)
+    if gnode is not None and materials.CUFF_TOP in gnode.inputs:
+        mat_top = float(gnode.inputs[materials.CUFF_TOP].default_value)
+        cut_val = min(1.0, mat_top + _CUFF_CUT_MARGIN)
         if set_gn_input_value(drive_mod, "袜口物理裁切高度 %", cut_val):
             obj.update_tag()
             return cut_val
@@ -2074,11 +2792,11 @@ def sync_cuff_cut_to_material(obj, drive_mod, mat):
 def set_cuff_height_on_object(obj, cuff_top):
     mat = obj.active_material
     gnode = _get_shader_group_from_material(mat)
-    if gnode is not None and "袜口顶部高度 %" in gnode.inputs:
-        gnode.inputs["袜口顶部高度 %"].default_value = cuff_top
+    if gnode is not None and materials.CUFF_TOP in gnode.inputs:
+        gnode.inputs[materials.CUFF_TOP].default_value = cuff_top
     drive_mod = get_drive_modifier(obj)
     if drive_mod is not None:
-        cut_val = min(1.0, cuff_top + 0.015)
+        cut_val = min(1.0, cuff_top + _CUFF_CUT_MARGIN)
         if set_gn_input_value(drive_mod, "袜口物理裁切高度 %", cut_val):
             obj.update_tag()
 
@@ -2091,8 +2809,29 @@ def assign_material_to_object(obj, mat):
 
 def ensure_cycles_bounces(scene, engine_key):
     if engine_key == "CYCLES" and hasattr(scene, "cycles"):
-        if scene.cycles.transparent_max_bounces < 12:
-            scene.cycles.transparent_max_bounces = 12
+        scene.cycles.transparent_max_bounces = max(16, scene.cycles.transparent_max_bounces)
+
+
+def sync_object_shadow_visibility(obj, preset_id, engine_key):
+    if hasattr(obj, "visible_shadow"):
+        obj.visible_shadow = preset_id == "FISHNET" or (
+            engine_key == "CYCLES" and materials.uses_metric_uv(preset_id)
+        )
+
+
+def sync_object_spacing_for_preset(obj, preset_id):
+    modifier = get_drive_modifier(obj)
+    if modifier is None:
+        return
+    _ensure_mitten_cap_group(obj)
+    _patch_drive_gap(modifier.node_group)
+    if preset_id == "HEATMAP":
+        return
+    current = get_gn_input_value(modifier, STOCKING_GAP)
+    defaults = (SHEER_GAP, FISHNET_GAP, *_LEGACY_GAPS)
+    if current is not None and any(math.isclose(current, default, abs_tol=1e-8) for default in defaults):
+        if set_gn_input_value(modifier, STOCKING_GAP, FISHNET_GAP if preset_id == "FISHNET" else SHEER_GAP):
+            obj.update_tag()
 
 
 def _unique_stocking_name(base_name):
@@ -2132,7 +2871,7 @@ _TOPOLOGY_MODELING_MODIFIERS = {
 
 
 def _starts_dynamic_stack(modifier):
-    if modifier.type in _DYNAMIC_MODIFIERS:
+    if modifier.type in _DYNAMIC_MODIFIERS or modifier.name == POSE_REFIT_MOD:
         return True
     if modifier.type != 'NODES':
         return False
@@ -2204,8 +2943,11 @@ def _matching_body(context, target):
             continue
         tree = BVHTree.FromPolygons(coords, triangles, all_triangles=True)
         distances = [tree.find_nearest(point)[3] for point in probes]
-        matches.append((sum(distances) / len(distances), other.name, other))
-    return min(matches)[2] if matches and min(matches)[0] <= 0.004 else None
+        mean_distance = sum(distances) / len(distances)
+        if mean_distance <= 0.004:
+            is_hidden = other.hide_viewport or other.hide_render or not other.visible_get(view_layer=context.view_layer)
+            matches.append((is_hidden, mean_distance, other.name, other))
+    return min(matches)[3] if matches else None
 
 
 def _snapshot_foot_sources(context, target, source, nails, *, materialized=False):
@@ -2280,6 +3022,10 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
         print('RE 丝袜: skipped evaluated foot writeback through Mirror or Subdivision')
         return
 
+    active_gap = get_gn_input_value(get_drive_modifier(target), STOCKING_GAP)
+    fit_clearance = _TOE_CLEARANCE
+    if active_gap is not None and active_gap > 0.0:
+        fit_clearance = min(_TOE_CLEARANCE, active_gap, max(0.00008, active_gap * 0.92))
     mesh = target.data
     count = len(mesh.vertices)
     transform = target.matrix_world.to_3x3()
@@ -2348,7 +3094,7 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
                     clearance = 0.00008
                 else:
                     mutable = {i: max(0.65, region.vertices[j]) for i, j in enumerate(indices) if j in region.vertices}
-                    clearance = 0.000445
+                    clearance = fit_clearance
                 changes, violations = _clearance_changes(
                     coords, faces, mutable, obstacle, directions, clearance, outward=outward,
                 )
@@ -2437,7 +3183,7 @@ def _bake_stocking_shape_keys(target):
 
 def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, engine_key, source_obj=None):
     regions = []
-    source_obj = source_obj or _matching_body(context, target)
+    source_obj = source_obj or _pose_refit_source(context, target)
     nail_sources = list(_nearby_nails(target, source_obj)) if target.data.vertices else []
     prefix = _modeling_prefix(target) if settings.mitten_toe_wrap else []
     obstacles = []
@@ -2468,11 +3214,16 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
         filled_holes = fill_foot_holes(target.data)
 
     uv_added = ensure_stocking_uv(target.data)
+    topology_changed = bool(welded or wrapped_feet or filled_holes or prefix)
+    ensure_metric_stocking_uv(context, target, force=topology_changed)
+    ensure_fishnet_stocking_uv(context, target, force=topology_changed)
     if settings.clear_split_normals:
         clear_object_split_normals(context, target)
 
-    _, m_drive = setup_modifiers(target, gn_pre, gn_drive, regions)
+    _, m_drive = setup_modifiers(target, gn_pre, gn_drive, regions,
+                                 source_obj=source_obj, enable_pose_refit=settings.auto_pose_refit)
     assign_material_to_object(target, mat)
+    sync_object_spacing_for_preset(target, settings.preset)
 
     cuff_h, has_waist = compute_smart_cuff_height(target.data, "THIGH")
     if has_waist:
@@ -2483,8 +3234,7 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
     if regions and obstacles:
         _fit_evaluated_feet(context, target, regions, obstacles)
 
-    if hasattr(target, "visible_shadow"):
-        target.visible_shadow = False
+    sync_object_shadow_visibility(target, settings.preset, engine_key)
     ensure_cycles_bounces(context.scene, engine_key)
     return uv_added, welded, wrapped_feet, filled_holes, has_waist
 
@@ -2492,11 +3242,7 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
 class CyreneSilkSettings(PropertyGroup):
     preset: EnumProperty(
         name="丝袜预设",
-        items=[
-            ("BLACK_60D", "黑丝 60D", "60D 半透哑光黑丝（推荐）"),
-            ("WHITE_15D", "白丝 15D", "15D 超薄暖肤白丝"),
-            ("HEATMAP", "主曲率热力图", "调试用：可视化 κ2 主曲率分布"),
-        ],
+        items=PRESET_ITEMS,
         default="BLACK_60D",
     )
     engine_mode: EnumProperty(
@@ -2516,6 +3262,11 @@ class CyreneSilkSettings(PropertyGroup):
     mitten_toe_wrap: BoolProperty(
         name="连指包裹脚趾（真实丝袜）",
         description="将分离的五根脚趾整体包裹为平滑连指袜尖，消除五指袜感与趾间穿模",
+        default=True,
+    )
+    auto_pose_refit: BoolProperty(
+        name="姿态自动回贴素体",
+        description="在骨骼与矫正平滑之后、物理驱动之前将丝袜回贴至原素体，消除屈膝脚踝架空（自动屏蔽连指脚尖）",
         default=True,
     )
     clear_split_normals: BoolProperty(
@@ -2555,8 +3306,7 @@ class CYRENE_SILK_OT_apply(Operator):
         try:
             gn_pre, gn_drive = ensure_node_groups()
             engine_key = resolve_engine(context.scene, settings.engine_mode)
-            mat_name = get_preset_material_name(settings.preset, engine_key)
-            mat = ensure_material(mat_name)
+            mat = materials.ensure_material(settings.preset, engine_key)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -2668,11 +3418,7 @@ class CYRENE_SILK_OT_switch_preset(Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     preset: EnumProperty(
-        items=[
-            ("BLACK_60D", "黑丝 60D", ""),
-            ("WHITE_15D", "白丝 15D", ""),
-            ("HEATMAP", "热力图", ""),
-        ],
+        items=PRESET_ITEMS,
         default="BLACK_60D",
     )
 
@@ -2683,27 +3429,29 @@ class CYRENE_SILK_OT_switch_preset(Operator):
 
     def execute(self, context):
         settings = context.scene.cyrene_silk
-        settings.preset = self.preset
         engine_key = resolve_engine(context.scene, settings.engine_mode)
-        mat_name = get_preset_material_name(self.preset, engine_key)
+        obj = context.active_object
         try:
-            mat = ensure_material(mat_name)
+            if materials.uses_metric_uv(self.preset) or materials.UV_MAP not in obj.data.uv_layers:
+                ensure_metric_stocking_uv(context, obj)
+            if self.preset == "FISHNET" or materials.FISHNET_UV_MAP not in obj.data.uv_layers:
+                ensure_fishnet_stocking_uv(context, obj)
+            mat = materials.ensure_material(self.preset, engine_key, current=obj.active_material)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
-        obj = context.active_object
         prev_gnode = get_stocking_shader_group_node(obj)
-        prev_cuff = (
-            float(prev_gnode.inputs["袜口顶部高度 %"].default_value)
-            if (prev_gnode and "袜口顶部高度 %" in prev_gnode.inputs)
-            else None
-        )
+        prev_cuff = prev_gnode.inputs.get(materials.CUFF_TOP) if prev_gnode else None
+        cuff_top = float(prev_cuff.default_value) if prev_cuff is not None else None
 
         assign_material_to_object(obj, mat)
-        if prev_cuff is not None and self.preset != "HEATMAP":
-            set_cuff_height_on_object(obj, prev_cuff)
+        settings.preset = self.preset
+        if cuff_top is not None and self.preset != "HEATMAP":
+            set_cuff_height_on_object(obj, cuff_top)
         else:
             sync_cuff_cut_to_material(obj, get_drive_modifier(obj), mat)
+        sync_object_shadow_visibility(obj, self.preset, engine_key)
+        sync_object_spacing_for_preset(obj, self.preset)
         ensure_cycles_bounces(context.scene, engine_key)
         self.report({"INFO"}, f"已切换材质为：{mat.name}")
         return {"FINISHED"}
@@ -2740,43 +3488,42 @@ class CYRENE_SILK_OT_set_length(Operator):
 class CYRENE_SILK_OT_sync_engine(Operator):
     bl_idname = "cyrene_silk.sync_engine"
     bl_label = "同步当前渲染器材质"
-    bl_description = "根据当前渲染引擎（EEVEE / Cycles）切换对应材质，并在 Cycles 下自动提升透明反弹至 12"
+    bl_description = "根据当前渲染引擎（EEVEE / Cycles）切换对应材质，Cycles 透明反弹次数至少为 16"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return obj is not None and obj.type == "MESH" and obj.active_material is not None
+        return (
+            obj is not None and obj.type == "MESH"
+            and materials.get_preset_id_from_material(obj.active_material) is not None
+        )
 
     def execute(self, context):
         obj = context.active_object
-        cur_name = obj.active_material.name
-        engine_key = "CYCLES" if context.scene.render.engine == "CYCLES" else "EEVEE"
-
-        if "白丝" in cur_name:
-            preset = "WHITE_15D"
-        elif "主曲率" in cur_name:
-            preset = "HEATMAP"
-        else:
-            preset = "BLACK_60D"
-
-        mat_name = get_preset_material_name(preset, engine_key)
+        preset = materials.get_preset_id_from_material(obj.active_material)
+        if preset is None:
+            return {"CANCELLED"}
+        engine_key = resolve_engine(context.scene, "AUTO")
         try:
-            mat = ensure_material(mat_name)
+            if materials.uses_metric_uv(preset):
+                ensure_metric_stocking_uv(context, obj)
+            if preset == "FISHNET" or materials.FISHNET_UV_MAP not in obj.data.uv_layers:
+                ensure_fishnet_stocking_uv(context, obj)
+            mat = materials.ensure_material(preset, engine_key, current=obj.active_material)
         except Exception as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
         prev_gnode = get_stocking_shader_group_node(obj)
-        prev_cuff = (
-            float(prev_gnode.inputs["袜口顶部高度 %"].default_value)
-            if (prev_gnode and "袜口顶部高度 %" in prev_gnode.inputs)
-            else None
-        )
+        prev_cuff = prev_gnode.inputs.get(materials.CUFF_TOP) if prev_gnode else None
+        cuff_top = float(prev_cuff.default_value) if prev_cuff is not None else None
         assign_material_to_object(obj, mat)
-        if prev_cuff is not None:
-            set_cuff_height_on_object(obj, prev_cuff)
+        if cuff_top is not None:
+            set_cuff_height_on_object(obj, cuff_top)
         else:
             sync_cuff_cut_to_material(obj, get_drive_modifier(obj), mat)
+        sync_object_shadow_visibility(obj, preset, engine_key)
+        sync_object_spacing_for_preset(obj, preset)
         ensure_cycles_bounces(context.scene, engine_key)
         self.report({"INFO"}, f"已同步为 {engine_key} 材质：{mat.name}")
         return {"FINISHED"}
@@ -2791,13 +3538,156 @@ class CYRENE_SILK_OT_set_denier(Operator):
 
     @classmethod
     def poll(cls, context):
-        return get_stocking_shader_group_node(context.active_object) is not None
+        gnode = get_stocking_shader_group_node(context.active_object)
+        return gnode is not None and materials.DENIER in gnode.inputs
 
     def execute(self, context):
         gnode = get_stocking_shader_group_node(context.active_object)
-        if gnode is None or "丹尼尔厚度 (D)" not in gnode.inputs:
+        if gnode is None or materials.DENIER not in gnode.inputs:
             return {"CANCELLED"}
-        gnode.inputs["丹尼尔厚度 (D)"].default_value = self.denier
+        gnode.inputs[materials.DENIER].default_value = self.denier
+        return {"FINISHED"}
+
+
+class CYRENE_SILK_OT_set_fishnet_size(Operator):
+    bl_idname = "cyrene_silk.set_fishnet_size"
+    bl_label = "设置渔网网眼尺寸"
+    bl_options = {"REGISTER", "UNDO"}
+
+    size: EnumProperty(
+        name="网眼尺寸",
+        items=[(key, label, "") for key, (label, _, _) in materials.FISHNET_SIZE_PRESETS.items()],
+        default="MEDIUM",
+    )
+
+    @classmethod
+    def poll(cls, context):
+        gnode = get_stocking_shader_group_node(context.active_object)
+        return gnode is not None and all(
+            name in gnode.inputs for name in (materials.FISHNET_DENSITY, materials.FISHNET_WIDTH)
+        )
+
+    def execute(self, context):
+        gnode = get_stocking_shader_group_node(context.active_object)
+        _, density, width = materials.FISHNET_SIZE_PRESETS[self.size]
+        gnode.inputs[materials.FISHNET_DENSITY].default_value = density
+        gnode.inputs[materials.FISHNET_WIDTH].default_value = width
+        return {"FINISHED"}
+
+
+class CYRENE_SILK_OT_toggle_pose_refit(Operator):
+    bl_idname = "cyrene_silk.toggle_pose_refit"
+    bl_label = "姿态自动回贴素体"
+    bl_description = "切换当前丝袜在变形之后的素体回贴"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return get_drive_modifier(context.active_object) is not None
+
+    def execute(self, context):
+        obj = context.active_object
+        refit = obj.modifiers.get(POSE_REFIT_MOD)
+        if refit is not None:
+            _position_pose_refit(obj, refit)
+            refit.show_viewport = refit.show_render = not refit.show_viewport
+        else:
+            source = _pose_refit_source(context, obj)
+            if source is None:
+                self.report({"WARNING"}, "未找到可用于回贴的原素体")
+                return {"CANCELLED"}
+            preset = materials.get_preset_id_from_material(obj.active_material) or context.scene.cyrene_silk.preset
+            sync_object_spacing_for_preset(obj, preset)
+            _add_pose_refit(obj, source, True)
+        return {"FINISHED"}
+
+
+def _compositor_tree(scene):
+    if hasattr(scene, "compositing_node_group"):
+        return scene.compositing_node_group
+    return scene.node_tree
+
+
+def _insert_sparkle_glare(tree, group_output):
+    output_type = "NodeGroupOutput" if group_output else "CompositorNodeComposite"
+    outputs = [node for node in tree.nodes if node.bl_idname == output_type]
+    output = next((node for node in outputs if getattr(node, "is_active_output", False)), None)
+    if output is None:
+        output = outputs[0] if outputs else tree.nodes.new(output_type)
+    target = output.inputs.get("Image")
+    if target is None and group_output:
+        # An existing compositor group may use a custom name for its image output.
+        target = next((socket for socket in output.inputs if socket.type == "RGBA"), None)
+        if target is None:
+            tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+            target = output.inputs["Image"]
+
+    if target.is_linked:
+        source = target.links[0].from_socket
+    else:
+        layers = next((node for node in tree.nodes if node.bl_idname == "CompositorNodeRLayers"), None)
+        if layers is None:
+            layers = tree.nodes.new("CompositorNodeRLayers")
+            layers.location = (output.location.x - 500, output.location.y)
+        source = layers.outputs["Image"]
+
+    glare = tree.nodes.new("CompositorNodeGlare")
+    try:
+        glare.name = _GLARE_NODE
+        glare.label = "RE 丝袜星光辉光"
+        glare.location = (output.location.x - 230, output.location.y)
+        if group_output:
+            for name, value in (("Type", "Bloom"), ("Quality", "Medium"), ("Threshold", 1.8),
+                                ("Strength", 0.35), ("Size", 0.6), ("Smoothness", 0.1)):
+                glare.inputs[name].default_value = value
+        else:
+            glare_types = glare.bl_rna.properties["glare_type"].enum_items
+            glare.glare_type = "BLOOM" if any(item.identifier == "BLOOM" for item in glare_types) else "FOG_GLOW"
+            glare.quality = "MEDIUM"
+            glare.threshold = 1.8
+            glare.size = 6
+            glare.mix = 0.0
+        tree.links.new(source, glare.inputs["Image"])
+        tree.links.new(glare.outputs["Image"], target)
+    except Exception:
+        tree.nodes.remove(glare)
+        if not target.is_linked:
+            tree.links.new(source, target)
+        raise
+    return glare
+
+
+class CYRENE_SILK_OT_setup_glare(Operator):
+    bl_idname = "cyrene_silk.setup_glare"
+    bl_label = "星光辉光 (EEVEE Next)"
+    bl_description = "在当前场景合成器中启用或关闭珠光星点辉光"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        scene = context.scene
+        group_output = hasattr(scene, "compositing_node_group")
+        if not group_output:
+            scene.use_nodes = True
+        tree = _compositor_tree(scene)
+        if tree is None:
+            tree = bpy.data.node_groups.new("RE_Silk_Compositor", "CompositorNodeTree")
+            scene.compositing_node_group = tree
+
+        glare = tree.nodes.get(_GLARE_NODE)
+        if glare is None:
+            glare = _insert_sparkle_glare(tree, group_output)
+        else:
+            glare.mute = not glare.mute
+
+        if not glare.mute:
+            scene.render.use_compositing = True
+            for window in context.window_manager.windows:
+                for area in window.screen.areas:
+                    if area.type != "VIEW_3D":
+                        continue
+                    for space in area.spaces:
+                        if space.type == "VIEW_3D" and hasattr(space.shading, "use_compositor"):
+                            space.shading.use_compositor = "ALWAYS"
         return {"FINISHED"}
 
 
@@ -2835,8 +3725,13 @@ class CYRENE_SILK_OT_make_unique_mat(Operator):
 
     def execute(self, context):
         obj = context.active_object
-        new_mat = obj.active_material.copy()
+        current_mat = obj.active_material
+        new_mat = current_mat.copy()
         new_mat.use_fake_user = True
+        preset_id, engine_key = materials.identify_material(current_mat)
+        if preset_id is not None:
+            new_mat["re_silk_preset"] = preset_id
+            new_mat["re_silk_engine"] = engine_key
         assign_material_to_object(obj, new_mat)
         self.report({"INFO"}, f"已独立材质：{new_mat.name}")
         return {"FINISHED"}
@@ -2864,7 +3759,7 @@ class CYRENE_SILK_OT_clear_normals(Operator):
 class CYRENE_SILK_OT_remove(Operator):
     bl_idname = "cyrene_silk.remove_setup"
     bl_label = "移除丝袜修改器"
-    bl_description = "从当前物体移除丝袜几何节点修改器并恢复阴影投射"
+    bl_description = "从当前物体移除丝袜几何节点与回贴修改器并恢复阴影投射"
     bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
@@ -2876,13 +3771,14 @@ class CYRENE_SILK_OT_remove(Operator):
         obj = context.active_object
         removed = 0
         for m in list(obj.modifiers):
-            if m.type == "NODES" and m.node_group:
-                if m.node_group.name.startswith(GN_PRE) or m.node_group.name.startswith(GN_DRIVE):
-                    obj.modifiers.remove(m)
-                    removed += 1
+            if m.name == POSE_REFIT_MOD or (
+                m.type == "NODES" and m.node_group and m.node_group.name.startswith((GN_PRE, GN_DRIVE))
+            ):
+                obj.modifiers.remove(m)
+                removed += 1
         if hasattr(obj, "visible_shadow"):
             obj.visible_shadow = True
-        self.report({"INFO"}, f"已移除 {removed} 个丝袜几何节点修改器")
+        self.report({"INFO"}, f"已移除 {removed} 个丝袜修改器")
         return {"FINISHED"}
 
 
@@ -2890,7 +3786,7 @@ class CYRENE_SILK_PT_main(Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "RE 丝袜"
-    bl_label = "RE 丝袜预设 V2.2"
+    bl_label = "RE 丝袜预设 V2.3"
 
     def draw(self, context):
         layout = self.layout
@@ -2906,6 +3802,7 @@ class CYRENE_SILK_PT_main(Panel):
         opts = box.column(align=True)
         opts.prop(settings, "auto_weld_seams")
         opts.prop(settings, "mitten_toe_wrap")
+        opts.prop(settings, "auto_pose_refit")
         opts.prop(settings, "clear_split_normals")
         opts.prop(settings, "auto_material_preview")
 
@@ -2937,24 +3834,28 @@ class CYRENE_SILK_PT_main(Panel):
 
         drive_mod = get_drive_modifier(obj)
         gnode = get_stocking_shader_group_node(obj)
+        cur_preset = materials.get_preset_id_from_material(obj.active_material)
 
-        if drive_mod is not None or gnode is not None:
+        if drive_mod is not None or gnode is not None or cur_preset is not None:
             sw_box = layout.box()
             sw_box.label(text=f"当前物体：{obj.name}", icon="MESH_DATA")
 
-            row = sw_box.row(align=True)
-            op = row.operator("cyrene_silk.switch_preset", text="黑丝 60D")
-            op.preset = "BLACK_60D"
-            op = row.operator("cyrene_silk.switch_preset", text="白丝 15D")
-            op.preset = "WHITE_15D"
-            op = row.operator("cyrene_silk.switch_preset", text="热力图")
-            op.preset = "HEATMAP"
+            for start in range(0, len(PRESET_ITEMS), 3):
+                row = sw_box.row(align=True)
+                for pid, label, *_ in PRESET_ITEMS[start:start + 3]:
+                    text = "热力图" if pid == "HEATMAP" else label
+                    op = row.operator("cyrene_silk.switch_preset", text=text, depress=(cur_preset == pid))
+                    op.preset = pid
 
             if drive_mod is not None:
                 lrow = sw_box.row(align=True)
                 for mode_id, label in (("KNEE", "及膝袜"), ("THIGH", "过膝大腿袜"), ("PANTYHOSE", "连裤袜")):
                     lop = lrow.operator("cyrene_silk.set_length", text=label)
                     lop.length_mode = mode_id
+                refit = obj.modifiers.get(POSE_REFIT_MOD)
+                refit_active = refit is not None and refit.show_viewport
+                sw_box.operator("cyrene_silk.toggle_pose_refit", depress=refit_active,
+                                text="关闭姿态回贴" if refit_active else "开启姿态回贴")
 
             row2 = sw_box.row(align=True)
             row2.operator("cyrene_silk.sync_engine", text="同步渲染器版本", icon="SCENE")
@@ -2963,15 +3864,35 @@ class CYRENE_SILK_PT_main(Panel):
             if gnode is not None:
                 mat_box = layout.box()
                 mat_box.label(text="材质实时调参", icon="MATERIAL")
-                den_row = mat_box.row(align=True)
-                for d in (15, 25, 40, 60, 100):
-                    dop = den_row.operator("cyrene_silk.set_denier", text=f"{d}D")
-                    dop.denier = float(d)
+                if materials.FISHNET_DENSITY in gnode.inputs:
+                    size_row = mat_box.row(align=True)
+                    for size, (label, _, _) in materials.FISHNET_SIZE_PRESETS.items():
+                        sop = size_row.operator("cyrene_silk.set_fishnet_size", text=label)
+                        sop.size = size
+                elif materials.DENIER in gnode.inputs:
+                    den_row = mat_box.row(align=True)
+                    for d in (15, 25, 40, 60, 100):
+                        dop = den_row.operator("cyrene_silk.set_denier", text=f"{d}D")
+                        dop.denier = float(d)
 
                 mcol = mat_box.column(align=True)
-                for inp_name in MATERIAL_SLIDERS:
-                    if inp_name in gnode.inputs:
-                        mcol.prop(gnode.inputs[inp_name], "default_value", text=inp_name)
+                for inp_name in materials.get_shader_sliders_for_group(gnode):
+                    mcol.prop(gnode.inputs[inp_name], "default_value", text=inp_name)
+
+            if cur_preset in ("PEARL_BLACK", "PEARL_FLESH"):
+                glare_box = layout.box()
+                tree = _compositor_tree(context.scene)
+                glare = tree.nodes.get(_GLARE_NODE) if tree is not None else None
+                active = glare is not None and not glare.mute
+                action = "关闭" if active else "开启"
+                glare_box.operator("cyrene_silk.setup_glare", text=f"{action}星光辉光 (EEVEE Next)", depress=active)
+                if active:
+                    if hasattr(context.scene, "compositing_node_group"):
+                        glare_box.prop(glare.inputs["Threshold"], "default_value", text="辉光阈值")
+                        glare_box.prop(glare.inputs["Strength"], "default_value", text="辉光强度")
+                    else:
+                        glare_box.prop(glare, "threshold", text="辉光阈值")
+                        glare_box.prop(glare, "mix", text="辉光强度")
 
             if drive_mod is not None:
                 gn_box = layout.box()
@@ -3004,6 +3925,9 @@ CLASSES = (
     CYRENE_SILK_OT_set_length,
     CYRENE_SILK_OT_sync_engine,
     CYRENE_SILK_OT_set_denier,
+    CYRENE_SILK_OT_set_fishnet_size,
+    CYRENE_SILK_OT_toggle_pose_refit,
+    CYRENE_SILK_OT_setup_glare,
     CYRENE_SILK_OT_sync_cuff,
     CYRENE_SILK_OT_make_unique_mat,
     CYRENE_SILK_OT_clear_normals,

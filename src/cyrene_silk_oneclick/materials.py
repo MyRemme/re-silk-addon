@@ -6,8 +6,13 @@ from pathlib import Path
 import bpy
 
 
-BUILDER_VERSION = "2.5.0"
+BUILDER_VERSION = "2.9.3"
 PRESET_BLEND_PATH = Path(__file__).resolve().parent / "assets" / "re_preset.blend"
+TEXTURES_DIR = Path(__file__).resolve().parent / "assets" / "textures"
+TEX_OVERLOCK = "overlock_stitch_256.png"
+TEX_KNIT_LOOP = "knit_loop_256.png"
+TEX_FRENCH_LACE = "french_lace_512x256.png"
+TEX_TEAR_LADDER = "tear_ladder_512.png"
 SHADER_GROUP_PREFIX = "RE_丝袜预设"
 UV_MAP = "RE_Metric_UV"
 FISHNET_UV_MAP = "RE_Fishnet_UV"
@@ -16,6 +21,8 @@ PRESET_ITEMS = (
     # Keep the v2.2 enum numbers so saved scene settings still resolve.
     ("BLACK_60D", "黑丝 60D", "60D 半透哑光黑丝（推荐）", 0),
     ("WHITE_15D", "白丝 15D", "15D 超薄暖肤白丝", 1),
+    ("WHITE_60D", "白丝 60D", "60D 天鹅绒奶白微透丝袜", 9),
+    ("MATTE_FLESH", "哑光肉丝", "18D 裸感哑光肤色丝袜", 8),
     ("FISHNET", "渔网袜", "菱形网眼与实心罗纹袜口", 3),
     ("PEARL_BLACK", "珠光黑", "冷调珠光与细腻微闪", 4),
     ("PEARL_FLESH", "珠光肉", "暖香槟珠光与细腻微闪", 5),
@@ -27,6 +34,8 @@ PRESET_ITEMS = (
 _MATERIAL_STEMS = {
     "BLACK_60D": "M_黑丝_60D",
     "WHITE_15D": "M_白丝_15D",
+    "WHITE_60D": "M_白丝_60D",
+    "MATTE_FLESH": "M_哑光肉丝",
     "FISHNET": "M_渔网袜",
     "PEARL_BLACK": "M_珠光黑",
     "PEARL_FLESH": "M_珠光肉",
@@ -71,8 +80,88 @@ TOE = "脚尖加固强度"
 SPECULAR_TINT = "高光染色"
 SHEEN_TINT = "纤维光泽色调"
 SHEEN_WEIGHT = "纤维光泽强度"
+SUBSURFACE = "纤维暖透散射"
 NYLON_IOR = "尼龙折射率"
 TENSION_ROUGHNESS_MIN = "紧绷粗糙度下限"
+OMBRE_STRENGTH = "渐变强度"
+OMBRE_COLOR = "渐变上部颜色"
+OMBRE_DENIER_SCALE = "渐变上部厚度倍率"
+OMBRE_CENTER = "渐变中心高度"
+OMBRE_SOFTNESS = "渐变过渡柔度"
+WET_MASK_ATTR = "RE_Wet_Mask"
+WET_STRENGTH = "水渍总强度"
+WET_WADE_HEIGHT = "涉水浸湿高度"
+WET_RAIN_DENSITY = "雨淋水渍密度"
+WET_PAINT_WEIGHT = "手绘水渍权重"
+WET_EDGE_SPREAD = "边缘毛细扩散"
+WET_STAIN_COLOR = "液体染渍颜色"
+WET_STAIN_AMOUNT = "液体染渍浓度"
+WET_TRANSLUCENCY = "湿透增透强度"
+WET_GLOSS = "水膜高光强度"
+WET_DROPLETS = "水珠与流痕强度"
+TEAR_MASK_ATTR = "RE_Tear_Mask"
+TEAR_STRENGTH = "破损总强度"
+TEAR_DENSITY = "随机战损密度"
+TEAR_SIZE = "破口大小"
+TEAR_RIM_THICK = "卷边增厚强度"
+TEAR_RUN_LENGTH = "抽丝延伸长度"
+TEAR_RUN_SHEER = "抽丝梯纹透肉"
+TEAR_SNAG = "勾丝暗线强度"
+CUFF_STYLE = "袜口样式"
+LACE_SCALLOPS = "蕾丝花瓣数量"
+STRIPE_COUNT = "条纹数量"
+STRIPE_WIDTH = "条纹宽度"
+STRIPE_COLOR = "条纹颜色"
+BACK_SEAM_STRENGTH = "后中缝强度"
+BACK_SEAM_WIDTH = "后中缝宽度"
+CUBAN_HEEL = "古巴跟加强"
+TOE_COORD_ATTR = "RE_Toe_Coord"
+TOE_SIDE_ATTR = "RE_Toe_Side"
+CUTOUT_SDF_PACKED_ATTR = "RE_Cutout_SDF"
+HEM_DATA_PACKED_ATTR = "RE_Hem_Data"
+OPEN_TOE = "露趾开孔位置"
+OPEN_TOE_STYLE = "露趾样式"
+
+TEAR_SCENE_PRESETS = {
+    "SNAG": ("轻微勾丝", {
+        TEAR_STRENGTH: 0.90, TEAR_DENSITY: 0.55, TEAR_SIZE: 0.18,
+        TEAR_SNAG: 0.95, TEAR_RUN_LENGTH: 0.0, TEAR_RUN_SHEER: 0.55,
+    }),
+    "LADDER": ("经典抽丝", {
+        TEAR_STRENGTH: 0.92, TEAR_DENSITY: 0.42, TEAR_SIZE: 0.65,
+        TEAR_SNAG: 0.55, TEAR_RUN_LENGTH: 0.80, TEAR_RUN_SHEER: 0.88,
+    }),
+    "RIP": ("重度撕裂", {
+        TEAR_STRENGTH: 1.0, TEAR_DENSITY: 0.58, TEAR_SIZE: 1.35,
+        TEAR_RIM_THICK: 0.85, TEAR_SNAG: 0.45, TEAR_RUN_LENGTH: 0.92, TEAR_RUN_SHEER: 0.92,
+    }),
+    "CLEAR": ("完好", {
+        TEAR_STRENGTH: 0.0, TEAR_DENSITY: 0.0, TEAR_SNAG: 0.0,
+    }),
+}
+
+WET_SCENE_PRESETS = {
+    "WADE": ("涉水", {
+        WET_STRENGTH: 0.90, WET_WADE_HEIGHT: 0.22, WET_RAIN_DENSITY: 0.0,
+        WET_STAIN_AMOUNT: 0.0, WET_DROPLETS: 0.55,
+    }),
+    "RAIN": ("雨淋", {
+        WET_STRENGTH: 0.85, WET_WADE_HEIGHT: 0.0, WET_RAIN_DENSITY: 0.42,
+        WET_STAIN_AMOUNT: 0.0, WET_DROPLETS: 0.75,
+    }),
+    "SPLASH": ("湿斑", {
+        WET_STRENGTH: 0.80, WET_WADE_HEIGHT: 0.0, WET_RAIN_DENSITY: 0.28,
+        WET_EDGE_SPREAD: 0.70, WET_STAIN_AMOUNT: 0.0, WET_DROPLETS: 0.45,
+    }),
+    "SWEAT": ("汗渍", {
+        WET_STRENGTH: 0.82, WET_WADE_HEIGHT: 0.0, WET_RAIN_DENSITY: 0.0,
+        WET_EDGE_SPREAD: 0.72, WET_STAIN_COLOR: (0.94, 0.89, 0.80, 1.0),
+        WET_STAIN_AMOUNT: 0.14, WET_TRANSLUCENCY: 0.72, WET_GLOSS: 0.64, WET_DROPLETS: 0.06,
+    }),
+    "CLEAR": ("干燥", {
+        WET_STRENGTH: 0.0, WET_WADE_HEIGHT: 0.0, WET_RAIN_DENSITY: 0.0, WET_STAIN_AMOUNT: 0.0,
+    }),
+}
 
 _ZONES_GROUP = "NG_Stocking_Zones_Pct"
 _SHEER_GROUP = "NG_Sheer_TensionDominant"
@@ -87,6 +176,53 @@ _ZONE_INPUTS = (
     (ANTI_RUN, 0.025, 0.0, 0.20),
     (SHADOW_GUARD, 0.0, 0.0, 1.0),
 )
+_OMBRE_INPUTS = (
+    (OMBRE_STRENGTH, 0.0, 0.0, 1.0),
+    (OMBRE_COLOR, (0.65, 0.45, 0.38, 1.0)),
+    (OMBRE_DENIER_SCALE, 0.45, 0.1, 3.0),
+    (OMBRE_CENTER, 0.45, 0.05, 0.95),
+    (OMBRE_SOFTNESS, 0.35, 0.05, 0.80),
+)
+_WET_CORE_INPUTS = (
+    (WET_STRENGTH, 0.0, 0.0, 1.0),
+    (WET_WADE_HEIGHT, 0.0, 0.0, 1.0),
+    (WET_RAIN_DENSITY, 0.0, 0.0, 1.0),
+    (WET_PAINT_WEIGHT, 1.0, 0.0, 1.0),
+    (WET_EDGE_SPREAD, 0.55, 0.0, 1.0),
+    (WET_GLOSS, 0.78, 0.0, 1.0),
+)
+_WET_INPUTS = (
+    *_WET_CORE_INPUTS,
+    (WET_STAIN_COLOR, _WHITE),
+    (WET_STAIN_AMOUNT, 0.0, 0.0, 1.0),
+    (WET_TRANSLUCENCY, 0.32, 0.0, 1.0),
+    (WET_DROPLETS, 0.45, 0.0, 1.0),
+)
+_TEAR_INPUTS = (
+    (TEAR_STRENGTH, 0.0, 0.0, 1.0),
+    (TEAR_DENSITY, 0.0, 0.0, 1.0),
+    (TEAR_SIZE, 0.85, 0.1, 2.0),
+    (TEAR_RIM_THICK, 0.65, 0.0, 1.0),
+    (TEAR_RUN_LENGTH, 0.60, 0.0, 1.0),
+    (TEAR_RUN_SHEER, 0.75, 0.0, 1.0),
+    (TEAR_SNAG, 0.0, 0.0, 1.0),
+)
+_CUFF_STYLE_INPUTS = (
+    (CUFF_STYLE, 0.0, 0.0, 2.0),
+    (LACE_SCALLOPS, 10.0, 8.0, 32.0),
+    (STRIPE_COUNT, 3.0, 2.0, 3.0),
+    (STRIPE_WIDTH, 0.0072, 0.005, 0.035),
+    (STRIPE_COLOR, (0.82, 0.81, 0.79, 1.0)),
+)
+_STYLE_INPUTS = (
+    (BACK_SEAM_STRENGTH, 0.0, 0.0, 1.0),
+    (BACK_SEAM_WIDTH, 0.006, 0.002, 0.025),
+    (CUBAN_HEEL, 0.0, 0.0, 1.0),
+)
+_OPEN_TOE_INPUTS = (
+    (OPEN_TOE, 0.0, 0.0, 1.0),
+    (OPEN_TOE_STYLE, 0.0, 0.0, 1.0),
+)
 _MATTE_INPUTS = (
     (COLOR, (0.0045, 0.0038, 0.0036, 1.0)),
     (DENIER, 60.0, 5.0, 200.0),
@@ -98,6 +234,62 @@ _MATTE_INPUTS = (
     (WRINKLES, 0.34, 0.0, 1.0),
     (TOE, 0.35, 0.0, 1.0),
     *_ZONE_INPUTS,
+    *_OMBRE_INPUTS,
+    *_WET_INPUTS,
+    *_TEAR_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
+)
+_SHEER_MATTE_INPUTS = (
+    (COLOR, (0.80, 0.58, 0.44, 1.0)),
+    (DENIER, 18.0, 5.0, 200.0),
+    (STRETCH, 0.54, 0.0, 2.0),
+    (GRAZING, 1.18, 0.0, 3.0),
+    (ROUGHNESS, 0.65, 0.35, 0.90),
+    (KNIT, 0.18, 0.0, 1.0),
+    (SPECULAR, 0.24, 0.0, 1.0),
+    (SPECULAR_TINT, (1.0, 0.91, 0.83, 1.0)),
+    (SHEEN_WEIGHT, 0.28, 0.0, 1.0),
+    (SHEEN_TINT, (1.0, 0.89, 0.80, 1.0)),
+    (SUBSURFACE, 0.06, 0.0, 0.5),
+    (WRINKLES, 0.26, 0.0, 1.0),
+    (TOE, 0.20, 0.0, 1.0),
+    (CUFF_TOP, 0.872, 0.0, 1.0),
+    (CUFF_LENGTH, 0.018, 0.0, 0.20),
+    (ANTI_RUN, 0.008, 0.0, 0.20),
+    (SHADOW_GUARD, 0.0, 0.0, 1.0),
+    *_OMBRE_INPUTS,
+    *_WET_INPUTS,
+    *_TEAR_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
+)
+_VELVET_WHITE_INPUTS = (
+    (COLOR, (0.90, 0.885, 0.865, 1.0)),
+    (DENIER, 60.0, 5.0, 200.0),
+    (STRETCH, 0.64, 0.0, 2.0),
+    (GRAZING, 2.35, 0.0, 3.5),
+    (ROUGHNESS, 0.82, 0.35, 0.95),
+    (KNIT, 0.42, 0.0, 1.0),
+    (SPECULAR, 0.10, 0.0, 1.0),
+    (SPECULAR_TINT, (0.98, 0.96, 0.94, 1.0)),
+    (SHEEN_WEIGHT, 0.65, 0.0, 1.0),
+    (SHEEN_TINT, (1.0, 0.985, 0.96, 1.0)),
+    (SUBSURFACE, 0.12, 0.0, 0.5),
+    (WRINKLES, 0.42, 0.0, 1.0),
+    (TOE, 0.30, 0.0, 1.0),
+    (CUFF_TOP, 0.872, 0.0, 1.0),
+    (CUFF_LENGTH, 0.022, 0.0, 0.20),
+    (ANTI_RUN, 0.008, 0.0, 0.20),
+    (SHADOW_GUARD, 0.0, 0.0, 1.0),
+    *_OMBRE_INPUTS,
+    *_WET_INPUTS,
+    *_TEAR_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
 )
 _FISHNET_INPUTS = (
     (COLOR, (0.006, 0.006, 0.007, 1.0)),
@@ -116,6 +308,9 @@ _FISHNET_INPUTS = (
     (CUFF_LENGTH, 0.036, 0.0, 0.20),
     (ANTI_RUN, 0.018, 0.0, 0.20),
     (SHADOW_GUARD, 0.0, 0.0, 1.0),
+    *_WET_CORE_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
 )
 _PEARL_INPUTS = (
     (COLOR, (0.0020, 0.0020, 0.0026, 1.0)),
@@ -139,14 +334,20 @@ _PEARL_INPUTS = (
     (WRINKLES, 0.28, 0.0, 1.0),
     (TOE, 0.35, 0.0, 1.0),
     *_ZONE_INPUTS,
+    *_OMBRE_INPUTS,
+    *_WET_INPUTS,
+    *_TEAR_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
 )
 _OIL_INPUTS = (
     (COLOR, (0.0042, 0.0030, 0.0026, 1.0)),
     (DENIER, 24.0, 5.0, 200.0),
     (STRETCH, 0.58, 0.0, 2.0),
     (GRAZING, 1.55, 0.0, 3.0),
-    ("油亮清漆强度", 0.0, 0.0, 0.25),
-    ("油光柔度", 0.38, 0.38, 1.0),
+    ("油亮清漆强度", 0.0, 0.0, 1.0),
+    ("油光柔度", 0.38, 0.04, 1.0),
     ("纵向拉光强度", 0.68, 0.0, 1.0),
     (HIGHLIGHT_ROTATION, 0.25, 0.0, 1.0),
     ("紧绷增亮强度", 0.55, 0.0, 1.0),
@@ -161,13 +362,35 @@ _OIL_INPUTS = (
     (WRINKLES, 0.28, 0.0, 1.0),
     (TOE, 0.35, 0.0, 1.0),
     *_ZONE_INPUTS,
+    *_OMBRE_INPUTS,
+    *_WET_INPUTS,
+    *_TEAR_INPUTS,
+    *_CUFF_STYLE_INPUTS,
+    *_STYLE_INPUTS,
+    *_OPEN_TOE_INPUTS,
 )
 _LEGACY_SLIDERS = (
     COLOR, DENIER, STRETCH, GRAZING, ROUGHNESS, KNIT, SPECULAR,
     CUFF_TOP, CUFF_LENGTH, ANTI_RUN, WRINKLES, SHADOW_GUARD,
 )
+_SHADER_SLIDER_GROUPS = (
+    ("basic", "基础外观", (
+        COLOR, DENIER, STRETCH, GRAZING, FISHNET_DENSITY, FISHNET_WIDTH,
+        OMBRE_STRENGTH, OMBRE_COLOR, OMBRE_DENIER_SCALE, OMBRE_CENTER, OMBRE_SOFTNESS,
+    ), (OMBRE_STRENGTH,)),
+    ("surface", "质感与高光", (), (
+        KNIT, SPECULAR, WRINKLES, "珠光强度", "微闪颗粒强度", "油亮清漆强度", "纵向拉光强度", "网绳圆润凹凸",
+    )),
+    ("cuff_toe", "袜口与脚尖", (
+        CUFF_STYLE, LACE_SCALLOPS, STRIPE_COUNT, STRIPE_WIDTH, STRIPE_COLOR,
+        CUFF_TOP, CUFF_LENGTH, ANTI_RUN, TOE, "脚尖实心包头", OPEN_TOE, OPEN_TOE_STYLE,
+    ), (CUFF_STYLE, OPEN_TOE)),
+    ("wet", "湿润水渍", tuple(name for name, *_ in _WET_INPUTS), (WET_STRENGTH,)),
+    ("tear", "破洞与抽丝", tuple(name for name, *_ in _TEAR_INPUTS), (TEAR_STRENGTH,)),
+    ("style", "款式与花纹", tuple(name for name, *_ in _STYLE_INPUTS), (BACK_SEAM_STRENGTH, CUBAN_HEEL)),
+)
 
-_PRESET_OVERRIDES = {
+_V250_PRESET_OVERRIDES = {
     "PEARL_FLESH": {
         COLOR: (0.46, 0.27, 0.17, 1.0),
         PEARL_TINT: (1.0, 0.93, 0.80, 1.0),
@@ -186,9 +409,43 @@ _PRESET_OVERRIDES = {
         KNIT: 0.12, WRINKLES: 0.25, TOE: 0.30,
     },
 }
-_EEVEE_KNIT = {"BLACK_60D": 0.16, "PEARL_BLACK": 0.18, "PEARL_FLESH": 0.18, "OIL_BLACK": 0.16, "OIL_FLESH": 0.14}
+_V260_PRESET_OVERRIDES = {
+    "PEARL_FLESH": {**_V250_PRESET_OVERRIDES["PEARL_FLESH"], WET_TRANSLUCENCY: 0.45},
+    "OIL_FLESH": {**_V250_PRESET_OVERRIDES["OIL_FLESH"], WET_TRANSLUCENCY: 0.45},
+    "WHITE_15D": {
+        COLOR: (0.86, 0.83, 0.79, 1.0),
+        DENIER: 15.0, STRETCH: 0.55, GRAZING: 1.18,
+        ROUGHNESS: 0.76, KNIT: 0.22, TOE: 0.30, WRINKLES: 0.28,
+        WET_TRANSLUCENCY: 0.65,
+    },
+    "MATTE_FLESH": {
+        COLOR: (0.52, 0.30, 0.18, 1.0),
+        DENIER: 20.0, STRETCH: 0.48, GRAZING: 1.15,
+        ROUGHNESS: 0.72, KNIT: 0.20, TOE: 0.30, WRINKLES: 0.28,
+        WET_TRANSLUCENCY: 0.50,
+    },
+}
+_PRESET_OVERRIDES = {
+    "PEARL_FLESH": {**_V250_PRESET_OVERRIDES["PEARL_FLESH"], WET_TRANSLUCENCY: 0.45},
+    "OIL_FLESH": {**_V250_PRESET_OVERRIDES["OIL_FLESH"], WET_TRANSLUCENCY: 0.45},
+    "WHITE_15D": {
+        COLOR: (0.86, 0.83, 0.79, 1.0),
+        DENIER: 15.0, STRETCH: 0.55, GRAZING: 1.18,
+        ROUGHNESS: 0.76, KNIT: 0.22, TOE: 0.30, WRINKLES: 0.28,
+        WET_TRANSLUCENCY: 0.86,
+    },
+    "WHITE_60D": {
+        WET_TRANSLUCENCY: 0.86,
+    },
+    "MATTE_FLESH": {
+        WET_TRANSLUCENCY: 0.55,
+    },
+}
+_V250_EEVEE_KNIT = {"BLACK_60D": 0.16, "PEARL_BLACK": 0.18, "PEARL_FLESH": 0.18, "OIL_BLACK": 0.16, "OIL_FLESH": 0.14}
+_V260_EEVEE_KNIT = {**_V250_EEVEE_KNIT, "WHITE_15D": 0.14, "MATTE_FLESH": 0.12}
+_EEVEE_KNIT = {**_V250_EEVEE_KNIT, "WHITE_15D": 0.14, "WHITE_60D": 0.34, "MATTE_FLESH": 0.11}
 _V23_OLD_EEVEE_KNIT = {"PEARL_BLACK": 0.22, "PEARL_FLESH": 0.20, "OIL_BLACK": 0.18, "OIL_FLESH": 0.16}
-_V232_EEVEE_KNIT = {**_EEVEE_KNIT, "OIL_BLACK": 0.10, "OIL_FLESH": 0.08}
+_V232_EEVEE_KNIT = {**_V250_EEVEE_KNIT, "OIL_BLACK": 0.10, "OIL_FLESH": 0.08}
 
 # The old group interface supplies the other v2.3.0 defaults during migration.
 _V230_PRESET_OVERRIDES = {
@@ -229,16 +486,16 @@ _V231_PRESET_OVERRIDES = {
     },
 }
 _V233_PRESET_OVERRIDES = {
-    **_PRESET_OVERRIDES,
+    **_V250_PRESET_OVERRIDES,
     "PEARL_FLESH": {
-        **_PRESET_OVERRIDES["PEARL_FLESH"], PEARL_TINT: (1.0, 0.90, 0.78, 1.0),
+        **_V250_PRESET_OVERRIDES["PEARL_FLESH"], PEARL_TINT: (1.0, 0.90, 0.78, 1.0),
         ROUGHNESS: 0.44, "微闪颗粒强度": 0.80, SHEEN_WEIGHT: 0.24,
     },
 }
 _V232_PRESET_OVERRIDES = {
     **_V233_PRESET_OVERRIDES,
     "OIL_FLESH": {
-        **_PRESET_OVERRIDES["OIL_FLESH"],
+        **_V250_PRESET_OVERRIDES["OIL_FLESH"],
         ROUGHNESS: 0.31, TENSION_ROUGHNESS_MIN: 0.24,
         "纵向拉光强度": 0.68, SPECULAR: 0.58, SPECULAR_TINT: (1.0, 0.80, 0.62, 1.0),
     },
@@ -247,6 +504,55 @@ _LEGACY_MATTE_OVERRIDES = {
     "EEVEE": {STRETCH: 0.56, GRAZING: 1.48, KNIT: 0.22, CUFF_TOP: 0.872, SHADOW_GUARD: 1.0},
     "CYCLES": {CUFF_TOP: 0.872},
 }
+_LEGACY_WHITE_COMMON = {
+    COLOR: (0.93, 0.92, 0.91, 1.0), DENIER: 15.0, ROUGHNESS: 0.70,
+    SPECULAR: 0.14, CUFF_TOP: 0.872,
+}
+_LEGACY_WHITE_OVERRIDES = {
+    "EEVEE": {**_LEGACY_WHITE_COMMON, STRETCH: 0.68, GRAZING: 1.38, KNIT: 0.20, SHADOW_GUARD: 1.0},
+    "CYCLES": _LEGACY_WHITE_COMMON,
+}
+_V23_MIGRATION_DEFAULTS = {
+    "2.3.0": (_V230_PRESET_OVERRIDES, _V23_OLD_EEVEE_KNIT),
+    "2.3.1": (_V231_PRESET_OVERRIDES, _V23_OLD_EEVEE_KNIT),
+    "2.3.2": (_V232_PRESET_OVERRIDES, _V232_EEVEE_KNIT),
+    "2.3.3": (_V233_PRESET_OVERRIDES, _V232_EEVEE_KNIT),
+    "2.4.0": (_V250_PRESET_OVERRIDES, _V250_EEVEE_KNIT),
+    "2.4.1": (_V250_PRESET_OVERRIDES, _V250_EEVEE_KNIT),
+    "2.5.0": (_V250_PRESET_OVERRIDES, _V250_EEVEE_KNIT),
+    "2.6.0": (_V260_PRESET_OVERRIDES, _V260_EEVEE_KNIT),
+    "2.7.0": (_PRESET_OVERRIDES, _EEVEE_KNIT),
+    "2.8.0": (_PRESET_OVERRIDES, _EEVEE_KNIT),
+    "2.9.0": (_PRESET_OVERRIDES, _EEVEE_KNIT),
+    "2.9.1": (_PRESET_OVERRIDES, _EEVEE_KNIT),
+    "2.9.2": (_PRESET_OVERRIDES, _EEVEE_KNIT),
+}
+
+
+def _load_bundled_texture(filename):
+    """Load and pack one bundled non-color grayscale/channel-packed texture."""
+    path = TEXTURES_DIR / filename
+    if not path.is_file():
+        raise FileNotFoundError(f"未找到内置纹理文件: {path}")
+    img_name = f"RE_Silk_{filename}"
+    img = bpy.data.images.get(img_name)
+    if img is not None and img.size[0] > 0:
+        if img.colorspace_settings.name != "Non-Color":
+            img.colorspace_settings.name = "Non-Color"
+        return img
+    if img is not None:
+        bpy.data.images.remove(img)
+    img = bpy.data.images.load(str(path), check_existing=False)
+    img.name = img_name
+    img.colorspace_settings.name = "Non-Color"
+    if hasattr(img, "alpha_mode"):
+        img.alpha_mode = "NONE"
+    img.use_fake_user = True
+    try:
+        img.pack()
+    except RuntimeError:
+        pass
+    return img
 
 
 def _check_preset_file():
@@ -315,6 +621,8 @@ def configure_material_engine_flags(mat, preset_id, engine_key):
             mat.use_transparency_overlap = False
         if hasattr(mat, "show_transparent_back"):
             mat.show_transparent_back = False
+        if hasattr(mat, "use_backface_culling"):
+            mat.use_backface_culling = True
 
 
 def get_shader_sliders_for_group(group_node):
@@ -323,6 +631,18 @@ def get_shader_sliders_for_group(group_node):
         ordered = tuple(name for name in _LEGACY_SLIDERS if name in names)
         return ordered + tuple(name for name in names if name not in ordered)
     return names
+
+
+def get_shader_slider_groups(group_node):
+    available = get_shader_sliders_for_group(group_node)
+    categorized = {name for _, _, names, _ in _SHADER_SLIDER_GROUPS for name in names}
+    remaining = tuple(name for name in available if name not in categorized)
+    return tuple(
+        (group_id, label,
+         tuple(name for name in names if name in available) + (remaining if group_id == "surface" else ()),
+         tuple(name for name in checks if name in available))
+        for group_id, label, names, checks in _SHADER_SLIDER_GROUPS
+    )
 
 
 def _group_socket(tree, name, in_out, socket_type, default=None, limits=()):
@@ -347,7 +667,10 @@ _PRINCIPLED_ALIASES = {
     "Coat Normal": ("Clearcoat Normal",),
     "Sheen Weight": ("Sheen",),
 }
-_OPTIONAL_PRINCIPLED = {"Coat IOR", "Coat Tint", "Coat Normal", "Sheen Roughness"}
+_OPTIONAL_PRINCIPLED = {
+    "Coat IOR", "Coat Tint", "Coat Normal", "Sheen Roughness",
+    "Subsurface Weight", "Subsurface Scale", "Subsurface Radius",
+}
 
 
 class _ShaderGraph:
@@ -395,7 +718,11 @@ class _ShaderGraph:
 
     def mix(self, data_type, factor, a, b, label=""):
         node = self.node("ShaderNodeMix", label, data_type=data_type, clamp_factor=True)
-        a_index, b_index, out_index, socket_type = (2, 3, 0, "VALUE") if data_type == "FLOAT" else (6, 7, 2, "RGBA")
+        a_index, b_index, out_index, socket_type = {
+            "FLOAT": (2, 3, 0, "VALUE"),
+            "VECTOR": (4, 5, 1, "VECTOR"),
+            "RGBA": (6, 7, 2, "RGBA"),
+        }[data_type]
         # Mix has duplicate display names. Fall back to name and type together.
         self.set(_mix_socket(node.inputs, 0, "Factor", "VALUE"), factor)
         self.set(_mix_socket(node.inputs, a_index, "A", socket_type), a)
@@ -404,6 +731,17 @@ class _ShaderGraph:
 
     def attribute(self, name):
         return self.node("ShaderNodeAttribute", name, attribute_name=name).outputs["Fac"]
+
+    def attribute_outputs(self, name):
+        return self.node("ShaderNodeAttribute", name, attribute_name=name).outputs
+
+    def image_rgb(self, filename, vector, *, extension="REPEAT", label=""):
+        img = _load_bundled_texture(filename)
+        tex = self.node("ShaderNodeTexImage", label or filename, image=img, extension=extension, interpolation="Linear")
+        self.set(tex.inputs["Vector"], vector)
+        sep = self.node("ShaderNodeSeparateColor", f"{label or filename} RGB", mode="RGB")
+        self.set(sep.inputs["Color"], tex.outputs["Color"])
+        return sep.outputs["Red"], sep.outputs["Green"], sep.outputs["Blue"]
 
     def bump(self, height, strength, distance, normal=None, label=""):
         node = self.node("ShaderNodeBump", label)
@@ -422,12 +760,25 @@ class _ShaderGraph:
         self.bind(node, {"Vector": coordinates, "Scale": scale, "Detail": detail, "Roughness": roughness})
         return node.outputs["Fac"]
 
+    def voronoi(self, coordinates, scale, label, *, randomness=1.0):
+        node = self.node("ShaderNodeTexVoronoi", label, feature="F1", voronoi_dimensions="2D")
+        self.bind(node, {"Vector": coordinates, "Scale": scale, "Randomness": randomness})
+        return node.outputs
+
+    def voronoi_distance(self, coordinates, scale, label):
+        return self.voronoi(coordinates, scale, label)["Distance"]
+
     def vector(self, operation, a, b=None):
         node = self.node("ShaderNodeVectorMath", operation=operation)
         self.set(node.inputs[0], a)
         if b is not None:
             self.set(node.inputs["Scale"] if operation == "SCALE" else node.inputs[1], b)
         return node.outputs["Value" if operation == "DOT_PRODUCT" else "Vector"]
+
+    def luminance(self, color, label="Color luminance"):
+        node = self.node("ShaderNodeRGBToBW", label)
+        self.set(node.inputs["Color"], color)
+        return node.outputs["Val"]
 
     def subgroup(self, tree, values):
         node = self.node("ShaderNodeGroup", tree.name, node_tree=tree)
@@ -533,6 +884,625 @@ def _fishnet_rope(graph, along, across, width, turns, twist_sign, fade, knot):
     return mask, height, ply, fiber, normalized
 
 
+def _spherical_cap_tier(graph, metric_uv, scale, density_gate, min_r, max_r, *,
+                        stretch_y=1.0, teardrop=False, label="Droplet tier"):
+    math_node = graph.math
+    scaled_uv = graph.vector("MULTIPLY", metric_uv, (scale, scale * stretch_y, 1.0))
+    cells = graph.voronoi(scaled_uv, 1.0, label)
+    ch = graph.node("ShaderNodeSeparateColor", f"{label} channels", mode="RGB")
+    graph.set(ch.inputs["Color"], cells["Color"])
+    picked = graph.map_range(ch.outputs["Red"], density_gate, math_node("ADD", density_gate, 0.05), 0.0, 1.0)
+    radius = graph.map_range(ch.outputs["Green"], 0.0, 1.0, min_r, max_r)
+    if teardrop:
+        delta = graph.vector("SUBTRACT", scaled_uv, cells["Position"])
+        axes = graph.node("ShaderNodeSeparateXYZ")
+        graph.set(axes.inputs["Vector"], delta)
+        dx, dy = axes.outputs["X"], axes.outputs["Y"]
+        # Taper upper tail (dy > 0) and bulge plump bottom (dy < 0) like a gravity-sagged teardrop.
+        asymm = graph.mix("FLOAT", graph.map_range(dy, -0.35, 0.35, 1.0, 0.0), 0.72, 1.20)
+        dy_s = math_node("MULTIPLY", dy, asymm)
+        dist = math_node("SQRT", math_node("ADD", math_node("MULTIPLY", dx, dx), math_node("MULTIPLY", dy_s, dy_s)))
+    else:
+        dist = cells["Distance"]
+    r = graph.clamp(math_node("DIVIDE", dist, math_node("MAXIMUM", radius, 1e-4)), 0.0, 1.0)
+    cap = math_node("SQRT", graph.clamp(math_node("SUBTRACT", 1.0, math_node("MULTIPLY", r, r)), 0.0, 1.0))
+    height = math_node("MULTIPLY", cap, picked)
+    mask = math_node("MULTIPLY", graph.map_range(r, 0.88, 1.0, 1.0, 0.0), picked)
+    rim_in = graph.map_range(r, 0.76, 0.93, 0.0, 1.0)
+    rim_out = graph.map_range(r, 0.93, 1.0, 1.0, 0.0)
+    rim = math_node("MULTIPLY", math_node("MULTIPLY", rim_in, rim_out), picked)
+    return height, mask, rim
+
+
+def _rain_coverage(graph, metric_uv, density, wade_active=0.0):
+    """Realistic 1.0-5.6mm convex raindrops, gravity teardrops & meandering vertical rain runnels (ZERO blotches!)."""
+    math_node = graph.math
+    active = graph.map_range(density, 0.0, 0.005, 0.0, 1.0, "Enable rain")
+    bead_density = math_node("MAXIMUM", density, math_node("MULTIPLY", wade_active, 0.34))
+    # Tier 1: realistic 2.8-5.6mm gravity-sagged teardrops (scale=85 -> 11.8mm cells!).
+    gate_primary = graph.mix("FLOAT", bead_density, 0.88, 0.38)
+    h1, m1, rim1 = _spherical_cap_tier(
+        graph, metric_uv, 85.0, gate_primary, 0.12, 0.24, stretch_y=0.58, teardrop=True, label="Primary teardrops",
+    )
+    # Tier 2: crisp 1.0-2.2mm fine water beads (scale=195 -> 5.1mm cells!).
+    gate_med = graph.mix("FLOAT", bead_density, 0.84, 0.32)
+    h2, m2, rim2 = _spherical_cap_tier(
+        graph, metric_uv, 195.0, gate_med, 0.10, 0.22, stretch_y=1.0, teardrop=False, label="Medium beads",
+    )
+    # Visible thin 1-2mm meandering vertical rain runnels via narrow ridge around Noise Fac=0.5!
+    runnel_node = graph.node("ShaderNodeTexNoise", "Meandering rain runnels")
+    graph.bind(runnel_node, {
+        "Vector": graph.vector("MULTIPLY", metric_uv, (34.0, 2.2, 1.0)),
+        "Scale": 1.0, "Detail": 2.0, "Roughness": 0.45, "Distortion": 0.55,
+    })
+    runnel_ridge = graph.map_range(math_node("ABSOLUTE", math_node("SUBTRACT", runnel_node.outputs["Fac"], 0.5)), 0.0, 0.032, 1.0, 0.0, "Thin gravity runnel ridge")
+    runnel_gate = graph.map_range(graph.noise(graph.vector("MULTIPLY", metric_uv, (6.5, 2.8, 1.0)), 1.0, 2.0, label="Runnel intermittent breaks"), 0.46, 0.62, 0.0, 1.0)
+    runnels = math_node("MULTIPLY", math_node("MULTIPLY", runnel_ridge, runnel_gate), active)
+    # Wet fabric soak exists ONLY under droplets & thin gravity runnels (zero muddy blotches!).
+    rain_drops = math_node("MULTIPLY", math_node("MAXIMUM", m1, m2), active)
+    coverage = graph.clamp(math_node("MAXIMUM", rain_drops, math_node("MULTIPLY", runnels, 0.85)), 0.0, 1.0)
+    return coverage, active, runnels, (h1, m1, rim1), (h2, m2, rim2)
+
+
+def _compute_wet_masks(graph, inputs, metric_uv, height, distance=None):
+    math_node = graph.math
+    paint_raw = math_node("MULTIPLY", graph.attribute(WET_MASK_ATTR), inputs[WET_PAINT_WEIGHT])
+
+    wade_h = inputs[WET_WADE_HEIGHT]
+    wade_active = graph.map_range(wade_h, 0.0, 0.005, 0.0, 1.0, "Enable wading")
+    # Crisp multi-scale organic wading waterline: macro slanted splash + uneven tongues + vertical knit-wale capillary creep!
+    wade_macro = graph.noise(graph.vector("MULTIPLY", metric_uv, (2.2, 1.8, 1.0)), 1.0, 3.0, 0.52, "Macro slanted waterline")
+    wade_mid = graph.noise(graph.vector("MULTIPLY", metric_uv, (9.5, 4.5, 1.0)), 1.0, 4.0, 0.58, "Medium splash tongues")
+    wade_wick = graph.noise(graph.vector("MULTIPLY", metric_uv, (95.0, 6.0, 1.0)), 1.0, 3.0, 0.64, "Vertical wale capillary creep")
+    off_macro = math_node("MULTIPLY", math_node("SUBTRACT", wade_macro, 0.5), 0.145)
+    off_mid = math_node("MULTIPLY", math_node("SUBTRACT", wade_mid, 0.5), 0.075)
+    off_wick = math_node("MULTIPLY", math_node("SUBTRACT", wade_wick, 0.36), 0.065)
+    wade_offset = math_node("ADD", math_node("ADD", off_macro, off_mid), off_wick, "Multi-scale wading offset")
+    perturbed_height = math_node("ADD", height, math_node("MULTIPLY", wade_offset, wade_active))
+    # Tight crisp waterline transition (~2cm) so organic splash tongues & capillary creep read unmistakably!
+    wade_low = math_node("SUBTRACT", wade_h, 0.008)
+    wade_high = math_node("ADD", wade_h, 0.014)
+    wade_mask = graph.map_range(perturbed_height, wade_low, wade_high, 1.0, 0.0, "Wading falloff")
+    wade_mask = math_node("MULTIPLY", wade_mask, wade_active)
+
+    graph.column += 1
+    rain_mask, rain_active, rain_runnels, tier1, tier2 = _rain_coverage(graph, metric_uv, inputs[WET_RAIN_DENSITY], wade_active)
+
+    graph.column += 1
+    raw_wet = math_node("MAXIMUM", paint_raw, math_node("MAXIMUM", wade_mask, rain_mask))
+    raw_wet = math_node("MULTIPLY", graph.clamp(raw_wet, 0.0, 1.0), inputs[WET_STRENGTH])
+    active_gate = graph.map_range(raw_wet, 0.002, 0.02, 0.0, 1.0, "Dry fabric gate")
+
+    # Anisotropic capillary wicking along warp wales on wading/paint edges (keep rain droplets crisp!).
+    capillary = graph.noise(graph.vector("MULTIPLY", metric_uv, (18.0, 14.0, 1.0)), 1.0, 4.0, label="Capillary breakup")
+    fiber_wick = graph.noise(graph.vector("MULTIPLY", metric_uv, (125.0, 16.0, 1.0)), 1.0, 2.5, label="Anisotropic knit wicking")
+    cap_grain = graph.mix("FLOAT", 0.60, capillary, fiber_wick)
+    wade_or_paint = math_node("MAXIMUM", wade_active, graph.map_range(paint_raw, 0.01, 0.05, 0.0, 1.0))
+    eff_spread = math_node("MULTIPLY", inputs[WET_EDGE_SPREAD], graph.mix("FLOAT", wade_or_paint, 0.10, 0.44))
+    cap_offset = math_node("MULTIPLY", math_node("SUBTRACT", cap_grain, 0.5), eff_spread)
+    perturbed = math_node("ADD", raw_wet, math_node("MULTIPLY", cap_offset, active_gate))
+    fringe = graph.map_range(perturbed, 0.24, 0.44, 0.0, 1.0, "Damp fringe")
+    core = graph.map_range(perturbed, 0.36, 0.56, 0.0, 1.0, "Wet core")
+    tide_ring = math_node("MULTIPLY", fringe, math_node("SUBTRACT", 1.0, core))
+    tide_ring = graph.clamp(math_node("MULTIPLY", tide_ring, 4.2), 0.0, 1.0)
+    # Keep tide ring strictly on wading/paint edges, not muddying discrete rain beads.
+    tide_ring = math_node("MULTIPLY", tide_ring, wade_or_paint)
+
+    # 2-tier convex spherical-cap droplets (gravity teardrops + fine beads).
+    h1, m1, rim1 = tier1
+    h2, m2, rim2 = tier2
+    if distance is not None:
+        bead_fade = graph.map_range(distance, 0.35, 1.60, 1.0, 0.30, "Fine bead distance fade")
+        h2 = math_node("MULTIPLY", h2, bead_fade)
+        m2 = math_node("MULTIPLY", m2, bead_fade)
+        rim2 = math_node("MULTIPLY", rim2, bead_fade)
+
+    wet_str_gate = graph.map_range(inputs[WET_STRENGTH], 0.0, 0.01, 0.0, 1.0)
+    drop_gate_input = inputs[WET_DROPLETS] if WET_DROPLETS in inputs else 0.0
+    drop_weight = math_node("MULTIPLY", drop_gate_input, wet_str_gate)
+    drop_zone = graph.clamp(math_node("MAXIMUM", core, rain_active), 0.0, 1.0)
+    raw_h = math_node("MAXIMUM", h1, math_node("MULTIPLY", h2, 0.72))
+    raw_m = math_node("MAXIMUM", m1, m2)
+    raw_rim = math_node("MAXIMUM", rim1, math_node("MULTIPLY", rim2, 0.72))
+
+    drop_height = math_node("MULTIPLY", math_node("MAXIMUM", raw_h, math_node("MULTIPLY", rain_runnels, 0.36)), math_node("MULTIPLY", drop_zone, drop_weight))
+    drop_mask = math_node("MULTIPLY", math_node("MAXIMUM", raw_m, math_node("MULTIPLY", rain_runnels, 0.48)), math_node("MULTIPLY", drop_zone, drop_weight))
+    drop_rim = math_node("MULTIPLY", raw_rim, math_node("MULTIPLY", drop_zone, drop_weight))
+    return {
+        "fringe": fringe, "core": core, "tide_ring": tide_ring,
+        "drop_height": drop_height, "drop_mask": drop_mask, "drop_rim": drop_rim,
+        "wade_or_paint": wade_or_paint,
+        "immersion": graph.map_range(wade_mask, 0.0, 0.18, 0.0, 1.0, "Local immersion"),
+        "active": active_gate,
+    }
+
+
+def _wet_attenuation(graph, weight, amount):
+    return graph.math("SUBTRACT", 1.0, graph.math("MULTIPLY", weight, amount))
+
+
+def _wet_dark_color(graph, base_color, fringe, tide_ring=None, drop_rim=None):
+    """Albedo-aware physical wet darkening: dark silk deepens to wet-black (0.34x), white silk shows crisp translucent contrast (0.74x)."""
+    math_node = graph.math
+    luma = graph.luminance(base_color, "Wet base luminance")
+    luma_curve = math_node("POWER", graph.clamp(luma, 0.0, 1.0), 0.60)
+    wet_factor = graph.mix("FLOAT", luma_curve, 0.38, 0.68, "Albedo-aware wet darkening")
+    scale = graph.mix("FLOAT", fringe, 1.0, wet_factor)
+    if tide_ring is not None:
+        tide_factor = graph.mix("FLOAT", luma_curve, 0.76, 0.83, "Crisp organic capillary tide line")
+        scale = math_node("MULTIPLY", scale, graph.mix("FLOAT", tide_ring, 1.0, tide_factor, "Capillary tide line"))
+    if drop_rim is not None:
+        # Deep thin meniscus refraction rim around convex water beads (never brightens base color!).
+        scale = math_node("MULTIPLY", scale, graph.mix("FLOAT", drop_rim, 1.0, 0.45, "Droplet meniscus rim"))
+    return graph.vector("SCALE", base_color, scale)
+
+
+def _apply_wet_surface(graph, inputs, wet, base_color, roughness, coat_weight, coat_roughness, coat_ior, sheen_weight, specular=None):
+    math_node = graph.math
+    fringe, core = wet["fringe"], wet["core"]
+    drop_mask = wet.get("drop_mask", 0.0)
+    dark_color = _wet_dark_color(graph, base_color, fringe, wet.get("tide_ring"), wet.get("drop_rim"))
+    stain_color = inputs[WET_STAIN_COLOR]
+    stain_mul = graph.vector("MULTIPLY", dark_color, stain_color)
+    stain_blend = graph.mix("RGBA", 0.25, stain_mul, stain_color, "Liquid tint")
+    stain_area = math_node("ADD", math_node("MULTIPLY", fringe, 0.75), math_node("MULTIPLY", wet["tide_ring"], 0.45))
+    stain_weight = math_node("MULTIPLY", inputs[WET_STAIN_AMOUNT], graph.clamp(stain_area, 0.0, 1.0))
+    film = math_node("MULTIPLY", core, inputs[WET_GLOSS], "Water film")
+    coat_add = math_node("MAXIMUM", math_node("MULTIPLY", film, 0.96), math_node("MULTIPLY", drop_mask, 1.0))
+    wet_coat_zone = graph.clamp(math_node("MAXIMUM", core, drop_mask), 0.0, 1.0)
+    # Pinpoint crystal specular on droplets (0.012) & sleek liquid water film on soaked fabric (0.025)!
+    wet_coat_rough = graph.mix("FLOAT", drop_mask, graph.mix("FLOAT", core, coat_roughness, 0.095), 0.048, "Film vs pinpoint droplet roughness")
+    # Soaked velvet/matte fabric collapses fuzzy surface Sheen almost completely so wet skin-clinging gloss dominates!
+    sheen_damp = math_node("MULTIPLY", _wet_attenuation(graph, core, 0.96), _wet_attenuation(graph, fringe, 0.40))
+    out = {
+        "Base Color": graph.mix("RGBA", stain_weight, dark_color, stain_blend, "Liquid micro-staining"),
+        "Roughness": graph.mix("FLOAT", film, roughness, 0.10),
+        "Coat Weight": graph.clamp(math_node("ADD", coat_weight, coat_add), 0.0, 1.0),
+        "Coat Roughness": wet_coat_rough,
+        "Coat IOR": graph.mix("FLOAT", wet_coat_zone, coat_ior, 1.333),
+        "Sheen Weight": math_node("MULTIPLY", sheen_weight, sheen_damp),
+    }
+    if specular is not None:
+        out["Specular IOR Level"] = graph.clamp(math_node("ADD", specular, math_node("MULTIPLY", film, 0.26)), 0.0, 1.0)
+    return out
+
+
+def _apply_wet_surface_fishnet(graph, inputs, wet, values):
+    core = wet["core"]
+    film = graph.math("MULTIPLY", core, inputs[WET_GLOSS], "Water film on cords")
+    return {
+        "Base Color": _wet_dark_color(graph, values["Base Color"], wet["fringe"], wet.get("tide_ring")),
+        "Roughness": graph.mix("FLOAT", film, values["Roughness"], 0.24),
+        "Specular IOR Level": graph.mix("FLOAT", film, values["Specular IOR Level"], 0.58),
+        "Coat Weight": graph.math("MULTIPLY", film, 0.75),
+        "Coat Roughness": 0.05,
+        "Sheen Weight": graph.math("MULTIPLY", values["Sheen Weight"], _wet_attenuation(graph, core, 0.88)),
+    }
+
+
+def _apply_tears(graph, inputs, uv, cuff_hard):
+    """Texture-backed stocking ladders & jagged frayed rips (tear_ladder_512.png) + ultra-fine 0.25mm pulled snags."""
+    math_node = graph.math
+    paint = graph.attribute(TEAR_MASK_ATTR)
+    strength = inputs[TEAR_STRENGTH]
+    strength_gate = graph.map_range(strength, 0.0, 0.005, 0.0, 1.0, "Enable tear system")
+    density = inputs[TEAR_DENSITY]
+    density_active = graph.map_range(density, 0.0, 0.005, 0.0, 1.0, "Enable procedural tears")
+    off_cuff = math_node("SUBTRACT", 1.0, cuff_hard)
+
+    # 1. Sparse Voronoi placement of channel-packed tear_ladder_512.png (R=weft rungs+track, G=rails+rip rim, B=jagged rip hole).
+    # Keep Voronoi Scale=1.0 so cells["Position"] matches tear_uv coordinate space exactly (randomness=0.32 guarantees unclipped upper+lower ladders).
+    cell_scale_x, cell_scale_y = 12.5, 4.2
+    tear_uv = graph.vector("MULTIPLY", uv, (cell_scale_x, cell_scale_y, 1.0))
+    cells = graph.voronoi(tear_uv, 1.0, "Unified tear & ladder cells", randomness=0.32)
+    ch = graph.node("ShaderNodeSeparateColor", "Tear cell hashes", mode="RGB")
+    graph.set(ch.inputs["Color"], cells["Color"])
+    cell_r, cell_g, cell_b = ch.outputs["Red"], ch.outputs["Green"], ch.outputs["Blue"]
+
+    hole_thresh = graph.mix("FLOAT", density, 0.85, 0.08, "Sparse tear selection")
+    cell_pick = math_node("MULTIPLY", graph.map_range(cell_r, hole_thresh, math_node("ADD", hole_thresh, 0.04), 0.0, 1.0), density_active)
+
+    delta_cell = graph.vector("SUBTRACT", tear_uv, cells["Position"])
+    d_axes = graph.node("ShaderNodeSeparateXYZ")
+    graph.set(d_axes.inputs["Vector"], delta_cell)
+    dx_m = math_node("DIVIDE", d_axes.outputs["X"], cell_scale_x)
+    dy_m = math_node("DIVIDE", d_axes.outputs["Y"], cell_scale_y)
+    # Pull neighboring courses together. Keep the warp local in metric UV,
+    # independent of the size of the holes and the spacing of Voronoi sites.
+    drift = graph.noise(graph.vector("MULTIPLY", uv, (28.0, 65.0, 1.0)), 1.0, 2.0, label="Slipped wales")
+    dx_m = math_node("ADD", dx_m, math_node("MULTIPLY", math_node("SUBTRACT", drift, 0.5), 0.004))
+    abs_dx = math_node("ABSOLUTE", dx_m)
+    abs_dy = math_node("ABSOLUTE", dy_m)
+
+    size = graph.clamp(inputs[TEAR_SIZE], 0.1, 2.0)
+    run_len = inputs[TEAR_RUN_LENGTH]
+    size_jitter = graph.map_range(cell_g, 0.0, 1.0, 0.80, 1.20)
+    # Physical tile half-extents fitted cleanly inside the 8.0cm x 23.8cm cell so zero rip/ladder clipping occurs!
+    half_w_m = graph.clamp(math_node("MULTIPLY", math_node("MULTIPLY", size, size_jitter), 0.028), 0.017, 0.036)
+    half_h_m = math_node("MULTIPLY", graph.mix("FLOAT", run_len, 0.048, 0.092), graph.map_range(cell_b, 0.0, 1.0, 0.85, 1.05))
+
+    flip_x = graph.mix("FLOAT", math_node("GREATER_THAN", cell_b, 0.5), 1.0, -1.0)
+    flip_y = graph.mix("FLOAT", math_node("GREATER_THAN", cell_g, 0.5), 1.0, -1.0)
+    tu = math_node("ADD", 0.5, math_node("DIVIDE", math_node("MULTIPLY", dx_m, flip_x), math_node("MULTIPLY", half_w_m, 2.0)))
+    tv = math_node("ADD", 0.5, math_node("DIVIDE", math_node("MULTIPLY", dy_m, flip_y), math_node("MULTIPLY", half_h_m, 2.0)))
+    in_tile = math_node(
+        "MULTIPLY",
+        graph.map_range(abs_dx, math_node("MULTIPLY", half_w_m, 0.92), half_w_m, 1.0, 0.0),
+        graph.map_range(abs_dy, math_node("MULTIPLY", half_h_m, 0.92), half_h_m, 1.0, 0.0),
+    )
+    tex_uv = graph.node("ShaderNodeCombineXYZ", "Tear ladder UV")
+    graph.bind(tex_uv, {"X": graph.clamp(tu, 0.0, 1.0), "Y": graph.clamp(tv, 0.0, 1.0), "Z": 0.0})
+    tex_r, tex_g, tex_b = graph.image_rgb(TEX_TEAR_LADDER, tex_uv.outputs["Vector"], extension="CLIP", label="Tear & ladder map")
+
+    # A dropped stitch runs along a wale. Only a larger rip breaks the
+    # transverse threads and exposes the central perforation of the map.
+    hole_size_gate = graph.map_range(size, 0.65, 0.96, 0.0, 1.0, "Broken courses")
+    proc_active = math_node("MULTIPLY", math_node("MULTIPLY", cell_pick, in_tile), math_node("MULTIPLY", strength, off_cuff))
+    proc_hole = math_node("MULTIPLY", math_node("MULTIPLY", tex_b, proc_active), hole_size_gate)
+
+    # Preserve hand-painted RE_Tear_Mask compatibility (jagged frayed rip + painted ladder halo).
+    jag_noise = graph.noise(uv, 52.0, 4.0, 0.60, label="Painted tear fray")
+    paint_field = math_node("MULTIPLY", math_node("MULTIPLY", math_node("ADD", paint, math_node("MULTIPLY", math_node("SUBTRACT", jag_noise, 0.5), math_node("MULTIPLY", graph.map_range(paint, 0.05, 0.15, 0.0, 1.0), 0.36))), strength), off_cuff)
+    paint_hole = graph.map_range(paint_field, 0.54, 0.61, 0.0, 1.0, "Painted tear perforation")
+
+    hole = graph.clamp(math_node("MAXIMUM", proc_hole, paint_hole), 0.0, 1.0)
+    fabric = math_node("SUBTRACT", 1.0, hole)
+
+    # Curled cord rip rim & twin dark rolled ladder rails from G channel (plus frayed painted rim).
+    fray_break = graph.noise(graph.vector("MULTIPLY", uv, (115.0, 165.0, 1.0)), 1.0, 3.5, 0.70, "Frayed rip edge breakup")
+    fray_mod = graph.map_range(fray_break, 0.20, 0.80, 0.16, 1.0, "Broken thread modulation")
+    paint_rim = math_node("MULTIPLY", math_node("MULTIPLY", graph.map_range(paint_field, 0.34, 0.54, 0.0, 1.0), fray_mod), fabric)
+    len_gate = graph.map_range(run_len, 0.0, 0.05, 0.0, 1.0)
+    # Bridge the map's cutout on a run-only ladder. Taper both ends and
+    # retain the same two selvedges as the perforated case.
+    end_fade = graph.map_range(abs_dy, math_node("MULTIPLY", half_h_m, 0.78), half_h_m, 1.0, 0.0)
+    taper = graph.map_range(abs_dy, 0.0, half_h_m, 0.17, 0.035)
+    edge = math_node("SUBTRACT", abs_dx, math_node("MULTIPLY", half_w_m, taper))
+    strip = math_node("MULTIPLY", end_fade, graph.map_range(edge, -0.00025, 0.0001, 1.0, 0.0))
+    rail = math_node("MULTIPLY", end_fade, graph.map_range(math_node("ABSOLUTE", edge), 0.0, 0.00034, 0.55, 0.0))
+    cord = graph.mix("FLOAT", hole_size_gate, math_node("MULTIPLY", rail, len_gate), math_node("MULTIPLY", tex_g, fray_mod))
+    proc_cord = math_node("MULTIPLY", math_node("MULTIPLY", cord, proc_active), fabric)
+    rim = graph.clamp(math_node("MAXIMUM", math_node("MULTIPLY", proc_cord, hole_size_gate), paint_rim), 0.0, 1.0)
+    rim_relief = rim
+    run_rail = math_node("MULTIPLY", proc_cord, len_gate)
+
+    # Tapered vertical ladder track + crisp horizontal weft float rungs from R channel!
+    track = graph.mix("FLOAT", hole_size_gate, strip, graph.map_range(tex_r, 0.05, 0.20, 0.0, 1.0))
+    proc_track = math_node("MULTIPLY", track, math_node("MULTIPLY", proc_active, len_gate))
+    paint_track = math_node("MULTIPLY", math_node("MULTIPLY", graph.map_range(paint, 0.04, 0.44, 0.0, 1.0), graph.map_range(graph.noise(graph.vector("MULTIPLY", uv, (62.0, 2.2, 1.0)), 1.0, 2.5), 0.36, 0.58, 0.0, 1.0)), math_node("MULTIPLY", strength, off_cuff))
+    ladder = graph.clamp(math_node("MULTIPLY", math_node("MAXIMUM", proc_track, paint_track), fabric), 0.0, 1.0)
+    # Vary course spacing and break up individual floats to avoid a regular
+    # zipper pattern. Preserve the independent hand-painted path below.
+    loose = graph.noise(graph.vector("MULTIPLY", uv, (88.0, 390.0, 1.0)), 1.0, 2.0, label="Loose weft")
+    bow = math_node("MULTIPLY", math_node("SUBTRACT", drift, 0.5), 0.0024)
+    course_uv = graph.vector("ADD", uv, graph.vector("SCALE", (0.0, 1.0, 0.0), bow))
+    floats = graph.map_range(graph.wave(course_uv, "Y", 615.0, 0.85), 0.68, 0.98, 0.0, 1.0)
+    weft_rung_tex = math_node("MULTIPLY", floats, graph.map_range(loose, 0.29, 0.59, 0.05, 1.0), "Uneven weft floats")
+    weft_rung_paint = graph.map_range(graph.wave(uv, "Y", 250.0, 0.45, "Painted weft rungs"), 0.72, 0.92, 0.0, 1.0)
+    weft_rung = graph.mix("FLOAT", math_node("GREATER_THAN", proc_track, 0.05), weft_rung_paint, weft_rung_tex)
+    gap_trans = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", inputs[TEAR_RUN_SHEER], 0.70))
+    rung_trans = graph.mix("FLOAT", weft_rung, gap_trans, 0.90, "Clear skin gaps vs intact rungs")
+    run_transmission = graph.mix("FLOAT", ladder, 1.0, rung_trans, "Ladder optical transmission")
+
+    # 2. Ultra-fine 0.25-0.38mm pulled horizontal filament snags (轻微勾丝 — zero thick black eyebrows!).
+    snag_input = inputs[TEAR_SNAG] if TEAR_SNAG in inputs else 0.0
+    snag_sx, snag_sy = 10.5, 26.0
+    snag_uv = graph.vector("MULTIPLY", uv, (snag_sx, snag_sy, 1.0))
+    snag_cells = graph.voronoi(snag_uv, 0.80, "Fine horizontal snag cells")
+    snag_ch = graph.node("ShaderNodeSeparateColor", "Snag cell hashes", mode="RGB")
+    graph.set(snag_ch.inputs["Color"], snag_cells["Color"])
+    snag_r, snag_g = snag_ch.outputs["Red"], snag_ch.outputs["Green"]
+    snag_thresh = graph.mix("FLOAT", density, 0.92, 0.22, "Fine horizontal snag selection")
+    snag_pick = math_node("MULTIPLY", graph.map_range(snag_r, snag_thresh, math_node("ADD", snag_thresh, 0.04), 0.0, 1.0), density_active)
+    snag_delta = graph.vector("SUBTRACT", snag_uv, snag_cells["Position"])
+    s_axes = graph.node("ShaderNodeSeparateXYZ")
+    graph.set(s_axes.inputs["Vector"], snag_delta)
+    snag_dx = math_node("ABSOLUTE", math_node("DIVIDE", s_axes.outputs["X"], snag_sx))
+    snag_dy_raw = math_node("DIVIDE", s_axes.outputs["Y"], snag_sy)
+    snag_warp = graph.noise(graph.vector("MULTIPLY", uv, (86.0, 32.0, 1.0)), 1.0, 2.0, label="Snag thread micro-kink")
+    snag_dy = math_node("ABSOLUTE", math_node("ADD", snag_dy_raw, math_node("MULTIPLY", math_node("SUBTRACT", snag_warp, 0.5), 0.0022)))
+    snag_len_m = graph.map_range(snag_g, 0.0, 1.0, 0.006, 0.022)
+    snag_x = graph.map_range(snag_dx, math_node("MULTIPLY", snag_len_m, 0.58), snag_len_m, 1.0, 0.0, "Horizontal snag taper")
+    # Crisp 0.25-0.38mm pulled filament core + legible delicate flanking pulled-open sheer halo!
+    snag_core_y = graph.map_range(snag_dy, 0.000065, 0.00023, 1.0, 0.0, "0.25mm pulled filament core")
+    snag_halo_y = math_node("MULTIPLY", graph.map_range(snag_dy, 0.00028, 0.00220, 1.0, 0.0, "Delicate pulled sheer halo"), math_node("SUBTRACT", 1.0, snag_core_y))
+    snag_gate = math_node("MULTIPLY", math_node("MULTIPLY", snag_input, strength_gate), math_node("MULTIPLY", math_node("MULTIPLY", snag_pick, off_cuff), fabric))
+    snag_core = math_node("MULTIPLY", math_node("MULTIPLY", snag_core_y, snag_x), snag_gate)
+    snag_halo = math_node("MULTIPLY", math_node("MULTIPLY", snag_halo_y, snag_x), snag_gate)
+
+    return {
+        "visible": fabric, "rim": rim, "rim_relief": rim_relief,
+        "run_transmission": run_transmission, "ladder": ladder, "run_rail": run_rail,
+        "weft_rung": weft_rung, "snag_core": snag_core, "snag_halo": snag_halo,
+    }
+
+
+def _lace_pattern(graph, u, band, count):
+    """Authentic French Chantilly wide lace driven by seamless channel-packed french_lace_512x256.png.
+
+    R = layered rose/vine/leaf embroidery + cordonnet 3D relief
+    G = ultra-fine regular hexagonal Chantilly tulle + opaque embroidery alpha
+    B = dual natural scalloped silhouette with delicate picot eyelashes
+    """
+    math_node = graph.math
+    # Texture contains 2 full scallop motifs horizontally; round count/2 to an exact integer
+    # so the periodic RE_Fishnet_UV U coordinate tiles with ZERO seam discontinuity down the back thigh!
+    tiles_u = math_node("MAXIMUM", math_node("ROUND", math_node("MULTIPLY", count, 0.5)), 4.0)
+    # Periodic motif spacing variation, with matching end derivatives.
+    phase = math_node("SINE", math_node("MULTIPLY", u, 12.566370614))
+    u_lace = math_node("ADD", math_node("MULTIPLY", u, tiles_u), math_node("MULTIPLY", phase, .052))
+    v_lace = graph.clamp(band, 0.0, 1.0)
+    lace_uv = graph.node("ShaderNodeCombineXYZ", "French Chantilly lace UV")
+    graph.bind(lace_uv, {"X": u_lace, "Y": v_lace, "Z": 0.0})
+    relief, lace_alpha, silhouette = graph.image_rgb(
+        TEX_FRENCH_LACE, lace_uv.outputs["Vector"], extension="REPEAT", label="French Chantilly lace",
+    )
+    embroidery = graph.map_range(relief, 0.32, 0.78, 0.0, 1.0, "Raised silk embroidery")
+    return lace_alpha, relief, embroidery, silhouette
+
+
+def _academy_stripes(graph, inputs, height, uv, is_stripe):
+    """3-stripe athletic coarse-ribbed cotton cuff with authentic proportions, thickness step & thigh pinch."""
+    math_node = graph.math
+    stripe_count = math_node("ROUND", graph.clamp(inputs[STRIPE_COUNT], 2.0, 3.0))
+    width = graph.clamp(inputs[STRIPE_WIDTH], 0.005, 0.035)
+    pitch = 1.72
+    top_lip = math_node("MULTIPLY", width, 1.15)
+    bottom_lip = math_node("MULTIPLY", width, 1.10)
+    span_stripes = math_node("ADD", math_node("MULTIPLY", math_node("SUBTRACT", stripe_count, 1.0), math_node("MULTIPLY", pitch, width)), width)
+    band_total = math_node("ADD", math_node("ADD", top_lip, span_stripes), bottom_lip)
+
+    # 1.8 mm period vertical coarse cotton rib wales (Scale=175 -> ~557 cycles/m = 1.8mm pitch).
+    wales_raw = graph.wave(uv, "X", 175.0, 0.10, "1.8mm cotton rib wales")
+    rib_micro = math_node("MULTIPLY", math_node("SUBTRACT", wales_raw, 0.5), 0.00035)
+    below_top = math_node("ADD", math_node("SUBTRACT", inputs[CUFF_TOP], height), rib_micro)
+    in_top = graph.map_range(below_top, -0.0012, 0.0012, 0.0, 1.0)
+    in_bot = graph.map_range(below_top, math_node("SUBTRACT", band_total, 0.0022), band_total, 1.0, 0.0)
+    athletic_band = math_node("MULTIPLY", math_node("MULTIPLY", in_top, in_bot), is_stripe, "Unified athletic ribbed cuff")
+
+    # Crisp knit-step stripes inside the ribbed cotton cuff.
+    stripe_coord = math_node("DIVIDE", math_node("SUBTRACT", below_top, top_lip), width)
+    ring = math_node("DIVIDE", stripe_coord, pitch)
+    index = math_node("FLOOR", ring)
+    first = math_node("SUBTRACT", 1.0, math_node("LESS_THAN", ring, 0.0))
+    last = math_node("LESS_THAN", index, stripe_count)
+    phase = math_node("MULTIPLY", math_node("FRACT", ring), pitch)
+    start = graph.map_range(phase, 0.0, 0.05, 0.0, 1.0)
+    end = graph.map_range(phase, 0.95, 1.0, 1.0, 0.0)
+    rings = math_node("MULTIPLY", math_node("MULTIPLY", start, end), math_node("MULTIPLY", first, last))
+    stripes = math_node("MULTIPLY", rings, athletic_band, "Athletic cuff stripes")
+
+    # Clear thickness step ridge at the cuff-to-sheer seam + soft compression shadow + top rolled-lip contact shadow!
+    step_d = math_node("ABSOLUTE", math_node("SUBTRACT", below_top, math_node("SUBTRACT", band_total, 0.0022)))
+    step_ridge = math_node("MULTIPLY", graph.map_range(step_d, 0.0005, 0.0036, 1.0, 0.0), is_stripe, "Cotton welt step")
+    pinch_in = graph.map_range(below_top, band_total, math_node("ADD", band_total, 0.0018), 0.0, 1.0)
+    pinch_out = graph.map_range(below_top, math_node("ADD", band_total, 0.0015), math_node("ADD", band_total, 0.0110), 1.0, 0.0)
+    pinch_shadow = math_node("MULTIPLY", math_node("MULTIPLY", pinch_in, pinch_out), is_stripe, "Thigh welt pinch shadow")
+    top_lip_shadow = math_node("MULTIPLY", graph.map_range(below_top, 0.0, 0.0028, 1.0, 0.0), athletic_band, "Top rolled-lip contact shadow")
+    return stripes, athletic_band, wales_raw, step_ridge, pinch_shadow, top_lip_shadow
+
+
+def _apply_cuff_style(graph, inputs, u, height, uv, cuff, cuff_hard, base_visible):
+    math_node = graph.math
+    mode = inputs[CUFF_STYLE]
+    lace_distance = math_node("ABSOLUTE", math_node("SUBTRACT", mode, 1.0))
+    is_lace = graph.map_range(lace_distance, 0.25, 0.5, 1.0, 0.0, "Lace style")
+    is_stripe = graph.map_range(mode, 1.5, 1.75, 0.0, 1.0, "Academy stripe style")
+    is_classic = graph.clamp(math_node("SUBTRACT", math_node("SUBTRACT", 1.0, is_lace), is_stripe), 0.0, 1.0)
+
+    # French wide Chantilly lace band (~7.2% leg height -> ~6.2 cm, matched to 10 scallops for 1:1 circular roses!).
+    count = math_node("ROUND", graph.clamp(inputs[LACE_SCALLOPS], 8.0, 32.0))
+    length = math_node("MAXIMUM", inputs[CUFF_LENGTH], 0.072)
+    bottom = math_node("SUBTRACT", inputs[CUFF_TOP], length)
+    band = math_node("DIVIDE", math_node("SUBTRACT", height, bottom), length)
+    lace_alpha, relief, embroidery, lace_sil = _lace_pattern(graph, u, band, count)
+
+    # Top edge clips cleanly to the scalloped picot silhouette; lower scallop overlaps sheer thigh with zero white gap!
+    below_cuff_top = graph.map_range(band, 0.992, 1.004, 1.0, 0.0)
+    in_upper_half = graph.map_range(band, 0.45, 0.55, 0.0, 1.0)
+    top_trim = graph.mix("FLOAT", in_upper_half, 1.0, math_node("MULTIPLY", lace_sil, below_cuff_top), "Scalloped picot top cut")
+    lace_selected = math_node("GREATER_THAN", is_lace, 0.5)
+    silhouette = graph.mix("FLOAT", lace_selected, base_visible, top_trim)
+
+    above_lace_bottom = graph.map_range(band, -0.005, 0.015, 0.0, 1.0)
+    lace_band = math_node("MULTIPLY", above_lace_bottom, lace_sil, "Scalloped lace band mask")
+    lace = math_node("MULTIPLY", lace_band, is_lace)
+    # Overlap sheer stocking cleanly beneath the lower scalloped lace border (band < 0.16) so zero bare-skin gap forms!
+    lace_join = graph.map_range(band, 0.08, 0.16, 1.0, 0.0, "Sheer under-lace overlap")
+
+    stripes, athletic_band, ath_wales, ath_step, ath_pinch, ath_top_lip = _academy_stripes(graph, inputs, height, uv, is_stripe)
+    styled_cuff = graph.mix("FLOAT", is_lace, cuff, lace_band)
+    styled_cuff = graph.mix("FLOAT", is_stripe, styled_cuff, athletic_band)
+    return {
+        "visible": silhouette,
+        "lace": lace,
+        "is_lace": is_lace,
+        "lace_alpha": lace_alpha,
+        "lace_join": lace_join,
+        "embroidery": math_node("MULTIPLY", lace, embroidery),
+        "relief": relief,
+        "stripe": stripes,
+        "cuff": styled_cuff,
+        "ribs": math_node("MULTIPLY", cuff, is_classic),
+        "athletic_band": athletic_band,
+        "athletic_ribs": athletic_band,
+        "athletic_wales": ath_wales,
+        "athletic_step": ath_step,
+        "athletic_pinch": ath_pinch,
+        "athletic_top_lip": ath_top_lip,
+    }
+
+
+def _apply_back_seam(graph, inputs, u, height, uv, is_lace, cuff_hard):
+    """Twin-needle raised round back seam with flanking tension lines + classic 2-tier stepped Cuban heel."""
+    math_node = graph.math
+    centered = math_node("FRACT", math_node("ADD", u, 0.5))
+    seam_dist = math_node("ABSOLUTE", math_node("SUBTRACT", centered, 0.5))
+
+    # Convert periodic angular distance to physical meters via anatomical circumference C(h).
+    c_linear = graph.mix("FLOAT", graph.map_range(height, 0.08, 0.86, 0.0, 1.0), 0.21, 0.53)
+    calf_t = math_node("DIVIDE", math_node("SUBTRACT", height, 0.34), 0.11)
+    calf_bulge = math_node("MULTIPLY", math_node("EXPONENT", math_node("MULTIPLY", math_node("MULTIPLY", calf_t, calf_t), -1.0)), 0.055)
+    circ_m = math_node("ADD", c_linear, calf_bulge, "Anatomical leg circumference (m)")
+    seam_dist_m = math_node("MULTIPLY", seam_dist, circ_m, "Rear centerline distance (m)")
+
+    # 1. Twin-needle raised cylindrical back seam + twin pulled-fabric tension hairlines flanking both sides!
+    # Taper seam width subtly on the lower heel bulb where RE_Fishnet_UV U compresses so the cord stays sleek.
+    seam_heel_taper = graph.map_range(height, 0.035, 0.098, 0.56, 1.0, "Lower heel seam taper")
+    half_seam_m = math_node("MULTIPLY", math_node("MULTIPLY", inputs[BACK_SEAM_WIDTH], 0.16), seam_heel_taper)
+    raw_seam = graph.map_range(seam_dist_m, math_node("SUBTRACT", half_seam_m, 0.00025), math_node("ADD", half_seam_m, 0.00025), 1.0, 0.0, "Constant-width back seam")
+    lace_stop = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", is_lace, cuff_hard))
+    seam_gate = math_node("MULTIPLY", lace_stop, inputs[BACK_SEAM_STRENGTH])
+    center_seam = math_node("MULTIPLY", raw_seam, seam_gate)
+
+    # Raised twin-cord round ridge (arched profile with fine central lockstitch valley + micro-stitches).
+    s_norm = graph.clamp(math_node("DIVIDE", seam_dist_m, math_node("MAXIMUM", half_seam_m, 1e-4)), 0.0, 1.0)
+    seam_arch = math_node("SQRT", graph.clamp(math_node("SUBTRACT", 1.0, math_node("MULTIPLY", s_norm, s_norm)), 0.0, 1.0))
+    twin_groove = graph.map_range(s_norm, 0.0, 0.24, 0.72, 1.0, "Twin-needle center groove")
+    stitch = graph.mix("FLOAT", graph.wave(uv, "Y", 420.0, 0.08, "Back seam micro-stitches"), 0.70, 1.0)
+    seam_relief = math_node("MULTIPLY", math_node("MULTIPLY", math_node("MULTIPLY", seam_arch, twin_groove), stitch), center_seam)
+
+    # 2. Classic symmetric 2-tier stepped Cuban heel inside rear ankle view (level steps, zero M-notch or barb!).
+    h_step_base = 0.088
+    h_top_base = 0.138
+    heel_x_top = graph.clamp(math_node("DIVIDE", seam_dist_m, 0.0105), 0.0, 1.0)
+    crown_top = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", heel_x_top, heel_x_top))
+    heel_x_step = graph.clamp(math_node("DIVIDE", seam_dist_m, 0.0160), 0.0, 1.0)
+    crown_step = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", heel_x_step, heel_x_step))
+    h_step = math_node("ADD", h_step_base, math_node("MULTIPLY", crown_step, 0.0022), "Level Cuban stairstep height")
+    h_top = math_node("ADD", h_top_base, math_node("MULTIPLY", crown_top, 0.0068), "Level Cuban heel top height")
+
+    heel_t_lo = graph.map_range(height, 0.032, h_step, 0.0, 1.0)
+    heel_w_lo = graph.mix("FLOAT", heel_t_lo, 0.024, 0.0155, "Lower Cuban heel taper")
+    heel_t_hi = graph.map_range(height, h_step, h_top, 0.0, 1.0)
+    heel_w_hi = graph.mix("FLOAT", heel_t_hi, 0.0105, 0.0080, "Upper Cuban step taper")
+    in_upper_step = graph.map_range(height, math_node("SUBTRACT", h_step, 0.013), math_node("ADD", h_step, 0.013), 0.0, 1.0, "Cuban heel stairstep")
+    heel_w = graph.mix("FLOAT", in_upper_step, heel_w_lo, heel_w_hi, "Blended Cuban heel width")
+
+    in_heel_x = graph.map_range(seam_dist_m, math_node("SUBTRACT", heel_w, 0.00050), math_node("ADD", heel_w, 0.00050), 1.0, 0.0)
+    in_heel_y = graph.map_range(height, h_top, math_node("ADD", h_top, 0.0018), 1.0, 0.0, "Flat Cuban heel top")
+    heel_raw = math_node("MULTIPLY", in_heel_x, in_heel_y)
+    cuban_str = inputs[CUBAN_HEEL]
+    heel_panel = math_node("MULTIPLY", heel_raw, cuban_str)
+
+    # Distinct twin pulled-fabric tension hairlines in sheer leg ONLY (strictly masked out of heel bulb to prevent trident!).
+    flank_d = math_node("ABSOLUTE", math_node("SUBTRACT", seam_dist_m, math_node("ADD", half_seam_m, 0.00160)))
+    flank_above_heel = math_node("MULTIPLY", graph.map_range(height, 0.118, 0.152, 0.0, 1.0, "Mask flank above heel"), math_node("SUBTRACT", 1.0, heel_panel))
+    flank_line = math_node("MULTIPLY", math_node("MULTIPLY", graph.map_range(flank_d, 0.00018, 0.00058, 1.0, 0.0, "Flanking seam tension"), seam_gate), flank_above_heel)
+
+    # 3. Crisp 1.4 mm darker knitted selvedge border framing sides, horizontal stairstep ledges, and flat top plateau!
+    side_edge_d = math_node("ABSOLUTE", math_node("SUBTRACT", seam_dist_m, math_node("SUBTRACT", heel_w, 0.00070)))
+    side_border = math_node("MULTIPLY", graph.map_range(side_edge_d, 0.00050, 0.00140, 1.0, 0.0), in_heel_y)
+    step_edge_d = math_node("ABSOLUTE", math_node("SUBTRACT", height, h_step))
+    step_x_span = math_node("MULTIPLY", graph.map_range(seam_dist_m, 0.0150, 0.0165, 1.0, 0.0), graph.map_range(seam_dist_m, 0.0098, 0.0110, 0.0, 1.0))
+    step_border = math_node("MULTIPLY", graph.map_range(step_edge_d, 0.0006, 0.0017, 1.0, 0.0), step_x_span)
+    top_edge_d = math_node("ABSOLUTE", math_node("SUBTRACT", height, math_node("SUBTRACT", h_top, 0.0008)))
+    top_border = math_node("MULTIPLY", graph.map_range(top_edge_d, 0.0006, 0.0017, 1.0, 0.0), in_heel_x)
+    heel_border = math_node("MULTIPLY", math_node("MAXIMUM", side_border, top_border), cuban_str)
+
+    center_seam = math_node("MULTIPLY", center_seam, _wet_attenuation(graph, heel_panel, 0.94))
+    seam_relief = math_node("MULTIPLY", seam_relief, _wet_attenuation(graph, heel_panel, 0.94))
+    return {
+        "seam": center_seam,
+        "arch": math_node("MULTIPLY", seam_arch, center_seam),
+        "flank": flank_line,
+        "heel": heel_panel,
+        "border": heel_border,
+        "relief": math_node("MAXIMUM", seam_relief, math_node("MULTIPLY", heel_border, 0.58)),
+        "any": math_node("MAXIMUM", center_seam, math_node("MAXIMUM", heel_panel, math_node("MAXIMUM", heel_border, flank_line))),
+    }
+
+
+def _apply_open_toe(graph, inputs, denier=None):
+    """Metric SDF open-toe cutout using packed attributes (RE_Cutout_SDF RGBA + RE_Hem_Data XYZ)
+    to keep EEVEE Next GPU vertex attribute count well within limits.
+    """
+    math_node = graph.math
+    opening = inputs[OPEN_TOE]
+    active = graph.map_range(opening, 0.0, 0.005, 0.0, 1.0, "Open toe activation")
+
+    # 2 packed attribute nodes total (instead of 7 separate ones -> zero EEVEE Next attr overflow!).
+    cutout_attr = graph.attribute_outputs(CUTOUT_SDF_PACKED_ATTR)
+    sdf_rgb = graph.node("ShaderNodeSeparateColor", "Unpack Cutout SDFs", mode="RGB")
+    graph.set(sdf_rgb.inputs["Color"], cutout_attr["Color"])
+    sandal_raw = sdf_rgb.outputs["Red"]
+    thong_raw = sdf_rgb.outputs["Green"]
+    toe_coord = cutout_attr["Alpha"]
+
+    hem_attr = graph.attribute_outputs(HEM_DATA_PACKED_ATTR)
+    hem_xyz = graph.node("ShaderNodeSeparateXYZ", "Unpack Hem Data")
+    graph.set(hem_xyz.inputs["Vector"], hem_attr["Vector"])
+    hem_arc = hem_xyz.outputs["X"]
+    is_piping = graph.map_range(hem_xyz.outputs["Y"], 0.25, 0.75, 0.0, 1.0, "3D piping mesh")
+    pipe_v = hem_xyz.outputs["Z"]
+
+    # Shift Style 0 sandal cutout linearly in meters with OPEN_TOE slider.
+    sandal_shift = math_node("MULTIPLY", math_node("SUBTRACT", opening, 0.48), 0.11)
+    sandal_sdf = math_node("ADD", sandal_raw, sandal_shift)
+
+    style_val = inputs[OPEN_TOE_STYLE] if OPEN_TOE_STYLE in inputs else 0.0
+    is_s1 = graph.map_range(style_val, 0.4, 0.6, 0.0, 1.0, "Style 1 thong")
+    sdf = graph.mix("FLOAT", is_s1, sandal_sdf, thong_raw)
+
+    # Hard physical cutout edge (0.4 mm total width; zero blurry feathering!).
+    cut = graph.map_range(sdf, -0.00020, 0.00020, 0.0, 1.0, "Hard 0.4mm physical cutout")
+    fabric_vis = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", cut, active))
+    piping_active = math_node("MULTIPLY", is_piping, active)
+    fabric_vis = math_node("MAXIMUM", fabric_vis, piping_active)
+
+    # Crisp 0.8 mm skin-contact micro-shadow hugging the outside of the cutout edge.
+    sh_in = graph.map_range(sdf, -0.00005, 0.00015, 0.0, 1.0)
+    sh_out = graph.map_range(sdf, 0.00005, 0.00085, 1.0, 0.0)
+    contact_shadow = math_node(
+        "MULTIPLY",
+        math_node("MULTIPLY", sh_in, sh_out),
+        math_node("MULTIPLY", active, math_node("SUBTRACT", 1.0, is_piping)),
+        "0.8mm skin contact shadow",
+    )
+    shadow_vis = graph.map_range(contact_shadow, 0.02, 0.15, 0.0, 1.0)
+    visible = math_node("MAXIMUM", fabric_vis, shadow_vis)
+
+    # Scale the inner stitch separately from the rounded physical edging.
+    hem_w = graph.map_range(denier, 15.0, 60.0, 0.00048, 0.00092, "Denier-adaptive hem width") if denier is not None else 0.0022
+    neg_hem_w = math_node("MULTIPLY", hem_w, -1.0)
+    v_hem_shader = graph.map_range(sdf, neg_hem_w, 0.0, 0.0, 1.0, "Shader hem V")
+    v_hem = graph.mix("FLOAT", is_piping, v_hem_shader, pipe_v)
+    u_hem = math_node("DIVIDE", hem_arc, 0.0096, "Overlock repeat")
+    hem_uv = graph.node("ShaderNodeCombineXYZ", "Overlock stitch UV")
+    graph.bind(hem_uv, {"X": u_hem, "Y": v_hem, "Z": 0.0})
+    stitch_h, stitch_ao, _ = graph.image_rgb(TEX_OVERLOCK, hem_uv.outputs["Vector"], extension="REPEAT", label="Overlock stitch")
+
+    hem_inner = graph.map_range(sdf, neg_hem_w, math_node("ADD", neg_hem_w, 0.00035), 0.0, 1.0)
+    hem_band = math_node("MULTIPLY", math_node("MULTIPLY", hem_inner, fabric_vis), active)
+    hem_mask = math_node("MAXIMUM", hem_band, piping_active)
+    hem_relief = math_node("MULTIPLY", stitch_h, hem_mask)
+    # Clearly darkened corded overlock edge (26%-48% darkening in stitch crevices) matching 夹指袜 (8).jpg!
+    hem_dark = graph.mix("FLOAT", hem_mask, 1.0, graph.mix("FLOAT", stitch_ao, 0.65, 0.88), "Overlock darkening")
+    suppress_toe = math_node("SUBTRACT", 1.0, graph.map_range(opening, 0.0, 0.08, 0.0, 1.0, "Retract closed-toe shading"))
+    return {
+        "visible": visible,
+        "fabric_visible": fabric_vis,
+        "hem": hem_mask,
+        "is_piping": piping_active,
+        "relief": hem_relief,
+        "hem_dark": hem_dark,
+        "contact_shadow": contact_shadow,
+        "suppress_toe": suppress_toe,
+        "toe_coord": toe_coord,
+    }
+
+
+def _masked_bump(graph, normal, height, strength, distance, mask, label):
+    bumped = graph.bump(height, strength, distance, normal, label)
+    enabled = graph.math("GREATER_THAN", mask, 0.0)
+    return graph.mix("VECTOR", enabled, normal, bumped)
+
+
+def _lace_bump(graph, normal, cuff_style, fade):
+    strength = graph.math("MULTIPLY", graph.math("MULTIPLY", cuff_style["lace"], fade), 0.85)
+    return _masked_bump(graph, normal, cuff_style["relief"], strength, 0.00046, strength, "Lace embroidery")
+
+
 def _build_fishnet(graph, inputs):
     zones_tree, = ensure_library_node_groups((_ZONES_GROUP,))
     graph.column = 1
@@ -541,11 +1511,16 @@ def _build_fishnet(graph, inputs):
     height = graph.attribute("stocking_h")
     math_node = graph.math
 
+    graph.column = -3
+    metric_uv = graph.node("ShaderNodeUVMap", "Metric wetness UV", uv_map=UV_MAP).outputs["UV"]
+    wet = _compute_wet_masks(graph, inputs, metric_uv, height, distance)
+
     graph.column = 2
     xy = graph.node("ShaderNodeSeparateXYZ")
     graph.set(xy.inputs["Vector"], uv)
+    u = xy.outputs["X"]
     count = math_node("MAXIMUM", 6.0, math_node("ROUND", inputs[FISHNET_DENSITY]), "Whole cells around each leg")
-    wrapped_u = math_node("FRACT", xy.outputs["X"], label="One-period circumferential phase")
+    wrapped_u = math_node("FRACT", u, label="One-period circumferential phase")
     u_cells = math_node("MULTIPLY", count, wrapped_u)
     v_cells = math_node("MULTIPLY", count, math_node("MULTIPLY", inputs["UV纵横比校正"], xy.outputs["Y"]))
     shear = math_node("DIVIDE", math_node("SUBTRACT", inputs["网格旋转角度"], 45.0), 180.0)
@@ -597,37 +1572,67 @@ def _build_fishnet(graph, inputs):
     toe_opacity = graph.math("MULTIPLY", toe_mask, 0.92)
     solid = graph.math("MAXIMUM", cuff_opacity, toe_opacity)
     coverage = graph.clamp(graph.math("MAXIMUM", cord_mask, solid), 0.0, 1.0)
-    alpha = graph.math("MULTIPLY", coverage, zones["Visible Mask"], "Final alpha")
+
+    cuff_style = _apply_cuff_style(graph, inputs, u, height, metric_uv, cuff_hard, cuff_hard, zones["Visible Mask"])
+    open_toe = _apply_open_toe(graph, inputs)
+    toe_visible, toe_hem = open_toe["visible"], open_toe["hem"]
+    toe_mask = math_node("MULTIPLY", toe_mask, open_toe["suppress_toe"])
+    # Mask fishnet ropes cleanly out of both the styled cuff/athletic band and the open-toe elastic hem!
+    cuff_or_hem = graph.clamp(math_node("MAXIMUM", math_node("MAXIMUM", cuff_style["cuff"], cuff_style["athletic_band"]), toe_hem), 0.0, 1.0)
+    inv_solid_zones = math_node("SUBTRACT", 1.0, cuff_or_hem)
+    cord_mask_clean = math_node("MULTIPLY", cord_mask, inv_solid_zones)
+    solid_clean = math_node("MAXIMUM", math_node("MAXIMUM", cuff_opacity, math_node("MULTIPLY", toe_mask, 0.92)), math_node("MAXIMUM", cuff_style["athletic_band"], toe_hem))
+    coverage = graph.clamp(math_node("MAXIMUM", cord_mask_clean, solid_clean), 0.0, 1.0)
+    coverage = graph.mix("FLOAT", cuff_style["lace"], coverage, cuff_style["lace_alpha"], "3-tier lace alpha on fishnet")
+    final_visible = math_node("MULTIPLY", cuff_style["visible"], toe_visible, "Final fabric visibility")
+    fabric_vis = math_node("MULTIPLY", cuff_style["visible"], open_toe["fabric_visible"])
+    shadow_alpha = math_node("MULTIPLY", open_toe["contact_shadow"], 0.34)
+    alpha = math_node("MAXIMUM", math_node("MULTIPLY", coverage, fabric_vis), shadow_alpha, "Final alpha")
+    wet = {
+        **wet,
+        "fringe": math_node("MULTIPLY", wet["fringe"], coverage),
+        "core": math_node("MULTIPLY", wet["core"], coverage),
+        "tide_ring": math_node("MULTIPLY", wet["tide_ring"], coverage),
+    }
 
     graph.column = 7
-    cord_height = math_node("MULTIPLY", math_node("MAXIMUM", over, under), inv_cuff)
+    cord_height = math_node("MULTIPLY", math_node("MAXIMUM", over, under), math_node("MULTIPLY", inv_cuff, inv_solid_zones))
     micro = math_node("MULTIPLY", math_node("SUBTRACT", fiber, 0.5), math_node("MULTIPLY", fade, 0.10))
-    cord_height = math_node("ADD", cord_height, math_node("MULTIPLY", micro, cord_mask))
+    cord_height = math_node("ADD", cord_height, math_node("MULTIPLY", micro, cord_mask_clean))
     normal = graph.bump(cord_height, inputs["网绳圆润凹凸"], 0.00085, label="Twisted nylon cords")
-    normal = _cuff_normal(graph, uv, cuff_hard, fade, normal, scale=90.0)
+    normal = _cuff_normal(graph, uv, cuff_style["ribs"], fade, normal, scale=90.0)
+    normal = _athletic_rib_normal(graph, metric_uv, cuff_style["athletic_ribs"], fade, normal)
+    normal = graph.mix("VECTOR", cuff_style["lace"], normal, geometry["Normal"], "Replace cord relief under lace")
+    normal = _lace_bump(graph, normal, cuff_style, fade)
+    normal = _masked_bump(graph, normal, open_toe["relief"], 0.62, 0.00030, toe_hem, "Fishnet open-toe elastic hem")
     roughness_delta = graph.mix("FLOAT", active_ply, 0.16, -0.10)
     roughness = graph.clamp(math_node("ADD", inputs[ROUGHNESS], math_node("MULTIPLY", roughness_delta, fade)), 0.45, 0.95)
     specular = math_node("MULTIPLY", inputs[SPECULAR], graph.mix("FLOAT", active_ply, 0.45, 1.0))
     groove = graph.mix("FLOAT", active_ply, 0.76, 1.0)
     crossing = graph.mix("FLOAT", knot, 1.0, 0.88)
     cord_ao = graph.clamp(math_node("MULTIPLY", groove, crossing), 0.68, 1.0)
-    color_gain = graph.mix("FLOAT", cord_mask, 1.0, cord_ao)
+    color_gain = graph.mix("FLOAT", cord_mask_clean, 1.0, cord_ao)
     color_gain = math_node("MULTIPLY", color_gain, graph.mix("FLOAT", seam_band, 1.0, 0.76))
     base_color = graph.vector("SCALE", inputs[COLOR], color_gain)
-    fabric = _cuff_principled(graph, inputs, height, cuff_hard, zones["Visible Mask"], {
+    finish = {
+        "cuff": cuff_style["cuff"], "visible": final_visible, "lobe_visible": fabric_vis, "stripe": cuff_style["stripe"],
+        "is_lace": cuff_style["is_lace"],
+        "color_gain": math_node("MULTIPLY", open_toe["hem_dark"], math_node("SUBTRACT", 1.0, math_node("MULTIPLY", math_node("SUBTRACT", 1.0, open_toe["fabric_visible"]), 0.96))),
+    }
+    fabric = _cuff_principled(graph, inputs, height, {
         "Base Color": base_color, "IOR": 1.54, "Roughness": roughness,
         "Specular IOR Level": specular, "Anisotropic IOR Level": 0.08,
         "Tangent": tangent, "Normal": normal, "Alpha": alpha, "Sheen Weight": 0.55,
         "Sheen Roughness": 0.68, "Sheen Tint": (0.14, 0.14, 0.16, 1.0), "Coat Weight": 0.0,
-    }, cuff_specular=0.22, cuff_sheen=0.32)
+    }, wet, finish, cuff_specular=0.22, cuff_sheen=0.32, fishnet=True)
     clear = graph.transparent()
-    surface = graph.mix_shader(zones["Visible Mask"], clear, fabric, "Clear above cuff")
+    surface = graph.mix_shader(final_visible, clear, fabric, "Clear above cuff")
     shadow_ray = graph.node("ShaderNodeLightPath").outputs["Is Shadow Ray"]
     guard = graph.math("GREATER_THAN", inputs[SHADOW_GUARD], 0.5)
 
     graph.column = 8
     cord_transmission = graph.math("SUBTRACT", 1.0, inputs["网绳投影浓度"])
-    cord_transmission = graph.mix("FLOAT", cuff_hard, cord_transmission, 0.48)
+    cord_transmission = graph.mix("FLOAT", finish["cuff"], cord_transmission, 0.48)
     shadow_color = graph.mix("FLOAT", alpha, 1.0, cord_transmission, "Cord shadow transmission")
     shadow_color = graph.mix("FLOAT", guard, shadow_color, 1.0)
     cycles = graph.mix_shader(shadow_ray, surface, graph.transparent(shadow_color), "Cycles shadow rays")
@@ -646,97 +1651,413 @@ def _cuff_normal(graph, uv, cuff, fade, normal, scale=260.0):
     return graph.bump(ribs, strength, 0.00018, normal, "Elastic cuff bump")
 
 
-def _cuff_principled(graph, inputs, height, cuff, visible, values, cuff_specular=None, cuff_sheen=0.30):
+def _athletic_rib_normal(graph, uv, athletic_ribs, fade, normal):
+    # Authentic vertical knit rib-knit wales (direction="X") across athletic stripe cuffs.
+    wales = graph.wave(uv, "X", 180.0, 0.12, "Vertical athletic rib wales")
+    courses = graph.wave(uv, "Y", 520.0, 0.10, "Fine athletic knit courses")
+    height = graph.mix("FLOAT", 0.16, wales, courses)
+    strength = graph.math("MULTIPLY", graph.math("MULTIPLY", athletic_ribs, fade), 0.58)
+    return _masked_bump(graph, normal, height, strength, 0.00028, strength, "Vertical athletic rib-knit")
+
+
+def _cuff_principled(graph, inputs, height, values, wet, finish, *,
+                     cuff_specular=None, cuff_sheen=0.30, fishnet=False,
+                     cuff_ao=0.45, cuff_lip=0.78):
+    cuff = finish["cuff"]
+    stripe = finish["stripe"]
+    athletic_band = finish.get("athletic_band")
+    # Lift pure-black base slightly to knitted cotton charcoal inside athletic ribbed cuff (no dead pitch-black).
+    base_for_stripe = values["Base Color"]
+    if athletic_band is not None:
+        cotton_lift = graph.vector("MAXIMUM", base_for_stripe, (0.025, 0.025, 0.028))
+        base_for_stripe = graph.mix("RGBA", athletic_band, base_for_stripe, cotton_lift, "Cotton charcoal base")
+    stripe_color = graph.mix("RGBA", stripe, base_for_stripe, inputs[STRIPE_COLOR], "Academy stripe color")
+    # Protect light ombré upper cuffs & sheer lace from muddy Cycles-only AO (improves Cycles/EEVEE parity).
+    ombre_fac = finish.get("ombre_factor")
+    is_lace = finish.get("is_lace")
+    eff_cuff_ao = graph.mix("FLOAT", is_lace, cuff_ao, min(cuff_ao, 0.14)) if is_lace is not None else cuff_ao
+    eff_cuff_lip = cuff_lip
+    if ombre_fac is not None:
+        luma_o = graph.luminance(stripe_color, "Ombré cuff luminance")
+        light_ombre = graph.math("MULTIPLY", ombre_fac, graph.map_range(luma_o, 0.30, 0.75, 0.0, 1.0))
+        eff_cuff_ao = graph.mix("FLOAT", light_ombre, eff_cuff_ao, min(cuff_ao, 0.16))
+        eff_cuff_lip = graph.mix("FLOAT", light_ombre, cuff_lip, max(cuff_lip, 0.94))
+
     ao = graph.node("ShaderNodeAmbientOcclusion", "Elastic contact AO", samples=8, inside=False, only_local=True)
     graph.set(ao.inputs["Distance"], 0.012)
-    ao_strength = graph.math("MULTIPLY", cuff, 0.45)
+    ao_strength = graph.math("MULTIPLY", cuff, eff_cuff_ao)
     contact = graph.mix("FLOAT", ao_strength, 1.0, ao.outputs["AO"])
     rim_top = graph.math("MULTIPLY", inputs[CUFF_TOP], 0.992)
     rim = graph.map_range(height, rim_top, inputs[CUFF_TOP], 0.0, 1.0, "Top lip")
+    if is_lace is not None:
+        rim = graph.math("MULTIPLY", rim, graph.math("SUBTRACT", 1.0, is_lace))
     lip = graph.math("MULTIPLY", rim, cuff)
-    darkening = graph.math("MULTIPLY", contact, graph.mix("FLOAT", lip, 1.0, 0.78))
+    darkening = graph.math("MULTIPLY", contact, graph.mix("FLOAT", lip, 1.0, eff_cuff_lip))
+    darkening = graph.math("MULTIPLY", darkening, finish["color_gain"])
     color = graph.node("ShaderNodeVectorMath", "Cuff color attenuation", operation="SCALE")
-    graph.set(color.inputs[0], values["Base Color"])
+    graph.set(color.inputs[0], stripe_color)
     graph.set(color.inputs["Scale"], darkening)
     values["Base Color"] = color.outputs["Vector"]
-    values["Roughness"] = graph.mix("FLOAT", cuff, values["Roughness"], 0.72)
+    cuff_rough = graph.mix("FLOAT", athletic_band, 0.72, 0.88) if athletic_band is not None else 0.72
+    values["Roughness"] = graph.mix("FLOAT", cuff, values["Roughness"], cuff_rough)
+    values["Roughness"] = graph.mix("FLOAT", stripe, values["Roughness"], 0.88)
     specular = values["Specular IOR Level"]
     if cuff_specular is None:
         cuff_specular = graph.math("MULTIPLY", specular, 0.38)
     values["Specular IOR Level"] = graph.mix("FLOAT", cuff, specular, cuff_specular)
-    values["Sheen Weight"] = graph.mix("FLOAT", cuff, values["Sheen Weight"], cuff_sheen)
+    # Give the raised cylindrical back-seam ridge a subtle silk specular glint so it reads 3D!
+    seam_arch = finish.get("seam_arch")
+    if seam_arch is not None:
+        values["Specular IOR Level"] = graph.clamp(graph.math("ADD", values["Specular IOR Level"], graph.math("MULTIPLY", seam_arch, 0.18)), 0.0, 1.0)
+        values["Roughness"] = graph.clamp(graph.math("SUBTRACT", values["Roughness"], graph.math("MULTIPLY", seam_arch, 0.14)), 0.12, 1.0)
+    eff_cuff_sheen = graph.mix("FLOAT", athletic_band, cuff_sheen, 0.84) if athletic_band is not None else cuff_sheen
+    values["Sheen Weight"] = graph.mix("FLOAT", cuff, values["Sheen Weight"], eff_cuff_sheen)
+    if athletic_band is not None and "Sheen Roughness" in values:
+        values["Sheen Roughness"] = graph.mix("FLOAT", athletic_band, values["Sheen Roughness"], 0.45)
     for socket_name in ("Coat Weight", "Anisotropic IOR Level"):
         value = values.get(socket_name)
         if value is not None and value != 0.0:
             values[socket_name] = graph.mix("FLOAT", cuff, value, 0.0)
+    # Apply water film before the same cutout mask isolates every radiating lobe.
+    if fishnet:
+        values.update(_apply_wet_surface_fishnet(graph, inputs, wet, values))
+    else:
+        values.update(_apply_wet_surface(
+            graph, inputs, wet, values["Base Color"], values["Roughness"], values["Coat Weight"],
+            values.get("Coat Roughness", 0.03), values.get("Coat IOR", 1.5), values["Sheen Weight"],
+            values.get("Specular IOR Level"),
+        ))
+    wet_coat_normal = finish.get("coat_normal")
+    if wet_coat_normal is not None:
+        values["Coat Normal"] = wet_coat_normal
+    else:
+        values.setdefault("Coat Normal", values["Normal"])
+    lobe_vis = finish.get("lobe_visible", finish["visible"])
     for socket_name in ("Specular IOR Level", "Sheen Weight", "Coat Weight", "Emission Strength"):
-        value = values.get(socket_name, 0.0)
-        values[socket_name] = graph.math("MULTIPLY", value, visible) if value != 0.0 else 0.0
+        values[socket_name] = graph.math("MULTIPLY", values.get(socket_name, 0.0), lobe_vis)
     return graph.principled(values)
 
 
+def _apply_ombre(graph, inputs, height):
+    half_soft = graph.math("MULTIPLY", inputs[OMBRE_SOFTNESS], 0.5)
+    low = graph.math("SUBTRACT", inputs[OMBRE_CENTER], half_soft)
+    high = graph.math("ADD", inputs[OMBRE_CENTER], half_soft)
+    u = graph.map_range(height, low, high, 0.0, 1.0, "Ombré height")
+    u_squared = graph.math("MULTIPLY", u, u)
+    smooth = graph.math("MULTIPLY", u_squared, graph.math("SUBTRACT", 3.0, graph.math("MULTIPLY", 2.0, u)))
+    factor = graph.math("MULTIPLY", smooth, inputs[OMBRE_STRENGTH])
+    effective_color = graph.mix("RGBA", factor, inputs[COLOR], inputs[OMBRE_COLOR], "Ombré color")
+    denier_scale = graph.mix("FLOAT", factor, 1.0, inputs[OMBRE_DENIER_SCALE], "Ombré thickness")
+    effective_denier = graph.math("MULTIPLY", inputs[DENIER], denier_scale)
+    return effective_color, effective_denier, factor
+
+
+def _apply_wetness_sheer(graph, inputs, wet, tau, base_normal, macro_normal, fade, luma=None):
+    math_node = graph.math
+    translucency = wet["translucency"]
+    luma_gate = graph.map_range(luma, 0.08, 0.45, 0.0, 1.0, "Light fabric translucency gate") if luma is not None else 1.0
+    wade_or_paint = wet.get("wade_or_paint", 1.0)
+    eff_trans = math_node("MULTIPLY", translucency, math_node("MAXIMUM", luma_gate, math_node("MULTIPLY", wade_or_paint, 0.35)))
+    fringe_scale = graph.mix("FLOAT", wet["fringe"], 1.0, _wet_attenuation(graph, eff_trans, 0.34))
+    core_scale = graph.mix("FLOAT", wet["core"], 1.0, _wet_attenuation(graph, eff_trans, 0.96))
+    # Only apply subtle droplet transmission boost on light stockings (never punch grey skin dots on black silk!).
+    drop_scale = graph.mix("FLOAT", math_node("MULTIPLY", wet["drop_mask"], luma_gate), 1.0, _wet_attenuation(graph, translucency, 0.36))
+    tau_wet = math_node("MULTIPLY", math_node("MULTIPLY", math_node("MULTIPLY", tau, fringe_scale), core_scale), drop_scale, "Wet optical depth")
+
+    drop_height = wet["drop_height"]
+    drop_active = math_node("GREATER_THAN", drop_height, 0.0)
+    # Crisp 2.2mm convex droplet lens domes on Coat Normal + subtle fabric refraction warp on Base Normal!
+    base_wet = graph.bump(drop_height, math_node("MULTIPLY", fade, 0.48), 0.00065, base_normal, "Wet fabric drop refraction")
+    out_normal = graph.mix("VECTOR", drop_active, base_normal, base_wet, "Wet base normal")
+    coat_wet = graph.bump(drop_height, math_node("MAXIMUM", fade, 0.65), 0.00115, macro_normal, "Convex water droplet domes")
+    has_wet = math_node("GREATER_THAN", math_node("MAXIMUM", wet["core"], wet["drop_mask"]), 0.001)
+    coat_normal = graph.mix("VECTOR", has_wet, base_normal, graph.mix("VECTOR", drop_active, macro_normal, coat_wet), "Smooth wet Coat Normal")
+    return tau_wet, out_normal, coat_normal
+
+
+def _apply_shared_v24_effects(graph, inputs, uv, u, height, distance, zones, base_normal, macro_normal,
+                              tau, effective_color, fade, wet, style, tears, seam, open_toe, ombre_factor):
+    math_node = graph.math
+    # Combine all V2.4 feature relief heights into ONE physically scaled 1.4mm bump (cuts chained bumps -> 1 for EEVEE!).
+    # Fine features are scaled by ~0.32x to preserve verified sub-mm depth while athletic ribs, welt step & back seam get true 3D depth!
+    cuff_ribs_h = math_node("MULTIPLY", graph.wave(uv, "Y", 260.0, label="Horizontal elastic ribs"), math_node("MULTIPLY", math_node("MULTIPLY", style["ribs"], fade), 0.046))
+    ath_wales_shaped = math_node("POWER", graph.clamp(style["athletic_wales"], 0.0, 1.0), 0.65)
+    ath_courses = graph.wave(uv, "Y", 520.0, 0.08, "Fine athletic knit courses")
+    ath_fade = math_node("MAXIMUM", fade, 0.72)
+    ath_rib_h = math_node("MULTIPLY", graph.mix("FLOAT", 0.14, ath_wales_shaped, ath_courses), math_node("MULTIPLY", math_node("MULTIPLY", style["athletic_ribs"], ath_fade), 0.66))
+    ath_step_h = math_node("MULTIPLY", style["athletic_step"], 0.92)
+    ath_h = math_node("ADD", ath_rib_h, ath_step_h)
+    lace_h = math_node("MULTIPLY", style["relief"], math_node("MULTIPLY", math_node("MULTIPLY", style["lace"], math_node("MAXIMUM", fade, 0.55)), 0.44))
+
+    rim_weight = math_node("MULTIPLY", tears["rim"], inputs[TEAR_RIM_THICK])
+    rim_h = math_node("MULTIPLY", tears["rim_relief"], math_node("MULTIPLY", inputs[TEAR_RIM_THICK], 0.38))
+    run_mask = math_node("MAXIMUM", tears["ladder"], tears["run_rail"])
+    run_relief = math_node("MAXIMUM", math_node("MULTIPLY", tears["ladder"], tears["weft_rung"]), tears["run_rail"])
+    run_h = math_node("MULTIPLY", run_relief, math_node("MULTIPLY", math_node("MULTIPLY", run_mask, fade), 0.14))
+    snag_h = math_node("MULTIPLY", tears["snag_core"], 0.061)
+    seam_h = math_node("MULTIPLY", seam["relief"], 1.05)
+    toe_h = math_node("MULTIPLY", open_toe["relief"], 0.43)
+
+    h_total = cuff_ribs_h
+    for h_part in (ath_h, lace_h, rim_h, run_h, snag_h, seam_h, toe_h):
+        h_total = math_node("ADD", h_total, h_part)
+    any_relief = style["ribs"]
+    for m_part in (style["athletic_ribs"], style["athletic_step"], style["lace"], rim_weight, run_mask, tears["snag_core"], seam["any"], open_toe["hem"]):
+        any_relief = math_node("MAXIMUM", any_relief, m_part)
+    normal = _masked_bump(graph, base_normal, h_total, 1.0, 0.0014, any_relief, "Unified V24 feature relief")
+
+    luma = graph.luminance(effective_color, "Effect albedo luminance")
+    # The fringe and the core both reduce optical depth. Limit their combined
+    # loss on immersed light fabric, leaving rain, painted wetness and dark
+    # fabric alone. Use the same response for grazing angles and folds.
+    light = graph.map_range(luma, 0.08, 0.45, 0.0, 1.0, "Immersed light fabric")
+    local = math_node("MULTIPLY", wet["immersion"], light)
+    wet["translucency"] = math_node("MULTIPLY", inputs[WET_TRANSLUCENCY], _wet_attenuation(graph, local, 0.68))
+    tau, normal, coat_normal = _apply_wetness_sheer(graph, inputs, wet, tau, normal, macro_normal, fade, luma=luma)
+    # Wet index-matching also collapses grazing diffuse rim scatter (zero impact when dry wet["core"]==0).
+    wet_grazing_scale = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", math_node("MULTIPLY", wet["core"], wet["translucency"]), 0.88))
+    wet_grazing = math_node("MULTIPLY", inputs[GRAZING], wet_grazing_scale, "Wet-attenuated grazing rim")
+
+    # Overlock hem & 3D piping are dense, nearly opaque corded fabric.
+    light_t = graph.map_range(luma, 0.25, 0.75, 0.0, 1.0)
+    for mask, multiplier in (
+        (rim_weight, 1.15),
+        (tears["run_rail"], 0.72),
+        (tears["snag_core"], 1.1),
+        (style["athletic_band"], 5.8),
+        (style["athletic_pinch"], 0.55),
+        (seam["heel"], 0.68),
+        (seam["border"], 1.3),
+        (seam["seam"], 3.0),
+        (seam["flank"], 0.85),
+        (open_toe["hem"], 4.8),
+        (style["embroidery"], 5.0),
+    ):
+        tau = math_node("MULTIPLY", tau, math_node("ADD", 1.0, math_node("MULTIPLY", mask, multiplier)))
+    # Snag halo visibly thins adjacent fibers without creating a hole.
+    tau = math_node("MULTIPLY", tau, math_node("SUBTRACT", 1.0, math_node("MULTIPLY", tears["snag_halo"], 0.30)))
+    tau = math_node("MULTIPLY", tau, tears["run_transmission"], "Ladder optical depth")
+
+    rim_dark = graph.mix("FLOAT", light_t, 0.76, 0.92)
+    rim_gain = graph.mix("FLOAT", rim_weight, 1.0, rim_dark)
+    rail_gain = graph.mix("FLOAT", tears["run_rail"], 1.0, graph.mix("FLOAT", light_t, 0.78, 0.94))
+    snag_gain = graph.mix("FLOAT", tears["snag_core"], 1.0, graph.mix("FLOAT", light_t, 0.50, 0.84))
+    seam_gain = graph.mix("FLOAT", seam["seam"], 1.0, 0.58)
+    flank_gain = graph.mix("FLOAT", seam["flank"], 1.0, 0.78)
+    heel_gain = graph.mix("FLOAT", seam["heel"], 1.0, 0.88)
+    border_gain = graph.mix("FLOAT", seam["border"], 1.0, 0.72)
+    # Deep cotton rib groove micro-AO, thigh welt compression shadow & top rolled-lip contact shadow!
+    ath_groove_ao = graph.mix("FLOAT", style["athletic_band"], 1.0, graph.mix("FLOAT", style["athletic_wales"], 0.62, 1.06))
+    ath_pinch_ao = graph.mix("FLOAT", style["athletic_pinch"], 1.0, 0.70)
+    ath_top_ao = graph.mix("FLOAT", style["athletic_top_lip"], 1.0, 0.55)
+    hem_gain = open_toe["hem_dark"]
+    shadow_dark = math_node("SUBTRACT", 1.0, math_node("MULTIPLY", math_node("SUBTRACT", 1.0, open_toe["fabric_visible"]), 0.96))
+
+    color_gain = rim_gain
+    for g in (rail_gain, snag_gain, seam_gain, flank_gain, heel_gain, border_gain, ath_groove_ao, ath_pinch_ao, ath_top_ao, hem_gain, shadow_dark):
+        color_gain = math_node("MULTIPLY", color_gain, g)
+    return tau, normal, coat_normal, color_gain, wet_grazing
+
+
+def _beer_lambert_absorb(graph, color, ndotv, knee, tau):
+    """Beer-Lambert chromatic absorption: C_out = C_in ^ path_exp.
+
+    Stretched facing zones soften & brighten toward warm skin transmission, while grazing
+    contours deepen chromatic saturation (e.g. lavender -> royal eggplant) instead of turning muddy gray.
+    Neutral on near-black and near-white V2.3 defaults.
+    """
+    math_node = graph.math
+    grazing_curve = math_node("POWER", graph.clamp(math_node("SUBTRACT", 1.0, ndotv), 0.0, 1.0), 1.35)
+    tau_factor = graph.clamp(math_node("DIVIDE", tau, 1.10), 0.40, 2.10)
+    stretch_lift = math_node("MULTIPLY", knee, 0.28)
+    path_exp = graph.clamp(
+        math_node("SUBTRACT", math_node("ADD", 1.02, math_node("MULTIPLY", math_node("MULTIPLY", grazing_curve, tau_factor), 1.45)), stretch_lift),
+        0.72, 2.85,
+    )
+    sep = graph.node("ShaderNodeSeparateColor", "Beer-Lambert split", mode="RGB")
+    graph.set(sep.inputs["Color"], color)
+    comb = graph.node("ShaderNodeCombineColor", "Beer-Lambert absorbed", mode="RGB")
+    for ch in ("Red", "Green", "Blue"):
+        safe = math_node("MAXIMUM", sep.outputs[ch], 0.0004)
+        graph.set(comb.inputs[ch], math_node("POWER", safe, path_exp))
+    return comb.outputs["Color"]
+
+
+def _macro_jersey_knit(graph, uv, distance, knit_input, cuff, wet_core):
+    """Real interlocking single-jersey knit loops (knit_loop_256.png) fading smoothly in at <0.55m."""
+    math_node = graph.math
+    # 220 tiles/m * 8 loops/tile = 1760 loops/m (~0.56 mm authentic nylon stitch pitch).
+    # Vary loop spacing slowly along the wales while preserving the metre scale.
+    drift = graph.noise(uv, 32.0, 2.0, 0.43, "Knit draw variation")
+    offset = graph.vector("SCALE", (0.00063, 0.00025, 0.0), math_node("SUBTRACT", drift, 0.5))
+    knit_uv = graph.vector("SCALE", graph.vector("ADD", uv, offset), 220.0)
+    loop_h, loop_density, loop_sheen = graph.image_rgb(TEX_KNIT_LOOP, knit_uv, extension="REPEAT", label="Single-jersey knit")
+
+    macro_fade = graph.map_range(distance, 0.16, 0.55, 1.0, 0.0, "Macro knit fade (<0.55m)")
+    mid_fade = _detail_fade(graph, distance)
+    mid_grain = graph.noise(uv, 1400.0, 3.0, 0.55, "Mid-range nylon yarn grain")
+
+    knit_gate = math_node("MULTIPLY", knit_input, graph.mix("FLOAT", cuff, 1.0, 0.0))
+    knit_gate = math_node("MULTIPLY", knit_gate, _wet_attenuation(graph, wet_core, 0.68), "Flatten wet knit")
+
+    # Blend macro interlocking jersey loops (<0.55m) smoothly into subtle mid-range textile grain.
+    height = graph.mix("FLOAT", macro_fade, mid_grain, loop_h, "Macro loop vs mid grain")
+    bump_strength = graph.clamp(
+        math_node("MULTIPLY", knit_gate, graph.math("MAXIMUM", math_node("MULTIPLY", mid_fade, 0.55), math_node("MULTIPLY", macro_fade, 1.45))),
+        0.0, 1.5,
+    )
+
+    # Macro pinhole/keyhole pore transmission (<0.55m) lets warm skin peek cleanly through knit pores!
+    pore_weight = math_node("MULTIPLY", macro_fade, graph.clamp(math_node("MULTIPLY", knit_gate, 2.4), 0.0, 1.0))
+    pore_tau_scale = graph.mix("FLOAT", pore_weight, 1.0, graph.mix("FLOAT", loop_density, 0.52, 1.29), "Macro knit porosity")
+
+    # Silver-white diagonal yarn-leg micro-glint (alternating left/right wales in B channel).
+    diag_tilt = math_node("MULTIPLY", math_node("ABSOLUTE", math_node("SUBTRACT", loop_sheen, 0.5)), 2.0)
+    glint_mask = math_node("MULTIPLY", diag_tilt, pore_weight, "Macro diagonal yarn glint")
+    return height, bump_strength, pore_tau_scale, glint_mask, mid_fade
+
+
 def _sheer_foundation(graph, inputs, uv, distance, knee, knit_distance, *,
-                      wrinkle_distance=0.0014, grazing_edge_boost=0.0):
+                      wrinkle_distance=0.0014, grazing_edge_boost=0.0,
+                      tau_scale=1.0, zone_tau_soften=1.0, toe_tau_mult=1.8,
+                      use_toe_coord=False, popliteal_creases=False):
     zones_tree, sheer_tree, wrinkle_tree = ensure_library_node_groups((_ZONES_GROUP, _SHEER_GROUP, _WRINKLE_GROUP))
+    math_node = graph.math
     graph.column = 2
     zones = _stocking_zones(graph, inputs, zones_tree)
     wrinkles = graph.subgroup(wrinkle_tree, {"Wrinkle Strength": inputs[WRINKLES]})
     concavity = graph.attribute("kappa_concave")
     height = graph.attribute("stocking_h")
-    toe = graph.map_range(height, 0.055, 0.022, 0.0, 1.0, "Reinforced toe")
-    toe_mask = graph.math("MULTIPLY", toe, inputs[TOE])
+    effective_color, effective_denier, ombre_factor = _apply_ombre(graph, inputs, height)
     cuff = zones["Cuff Mask"]
 
+    graph.column = -3
+    wet = _compute_wet_masks(graph, inputs, uv, height, distance)
+
+    graph.column = -1
+    fishnet_uv = graph.node("ShaderNodeUVMap", "Periodic style UV", uv_map=FISHNET_UV_MAP).outputs["UV"]
+    axes = graph.node("ShaderNodeSeparateXYZ")
+    graph.set(axes.inputs["Vector"], fishnet_uv)
+    u = axes.outputs["X"]
+    cuff_hard = graph.map_range(cuff, 0.15, 0.35, 0.0, 1.0, "Hard classic cuff mask")
+    style = _apply_cuff_style(graph, inputs, u, height, uv, cuff, cuff_hard, zones["Visible Mask"])
+    cuff = style["cuff"]
+    cuff_hard = graph.map_range(cuff, 0.15, 0.35, 0.0, 1.0, "Hard styled cuff mask")
+    tears = _apply_tears(graph, inputs, uv, cuff_hard)
+    seam = _apply_back_seam(graph, inputs, u, height, uv, style["is_lace"], cuff_hard)
+    open_toe = _apply_open_toe(graph, inputs, effective_denier)
+
+    if use_toe_coord:
+        toe_coord = open_toe["toe_coord"]
+        has_tc = math_node("GREATER_THAN", toe_coord, 0.0)
+        toe = graph.mix("FLOAT", has_tc, graph.map_range(height, 0.052, 0.022, 0.0, 1.0), graph.map_range(toe_coord, 0.58, 0.86, 0.0, 1.0))
+    else:
+        toe = graph.map_range(height, 0.055, 0.022, 0.0, 1.0, "Reinforced toe")
+    toe_mask = math_node("MULTIPLY", math_node("MULTIPLY", toe, inputs[TOE]), open_toe["suppress_toe"])
+    cutout_visible = math_node("MULTIPLY", tears["visible"], open_toe["visible"])
+    final_visible = math_node("MULTIPLY", style["visible"], cutout_visible, "Final fabric visibility")
+    lobe_visible = math_node("MULTIPLY", style["visible"], math_node("MULTIPLY", tears["visible"], open_toe["fabric_visible"]))
+
     graph.column = 3
-    strain = graph.math("MULTIPLY", inputs[STRETCH], knee)
-    stretch_tau = graph.clamp(graph.math("SUBTRACT", 1.0, strain), 0.08, 1.0)
-    denier_tau = graph.math("DIVIDE", inputs[DENIER], 24.0)
-    zoned_tau = graph.math("MULTIPLY", denier_tau, zones["Zone Tau Multiplier"])
-    toe_tau = graph.math("ADD", 1.0, graph.math("MULTIPLY", toe_mask, 1.8))
-    tau = graph.math("MULTIPLY", graph.math("MULTIPLY", zoned_tau, stretch_tau), toe_tau, "Effective optical depth")
+    strain = math_node("MULTIPLY", inputs[STRETCH], knee)
+    stretch_tau = graph.clamp(math_node("SUBTRACT", 1.0, strain), 0.08, 1.0)
+    denier_tau = math_node("DIVIDE", effective_denier, 24.0)
+    if tau_scale != 1.0:
+        denier_tau = math_node("MULTIPLY", denier_tau, tau_scale)
+    raw_zone_tau = zones["Zone Tau Multiplier"]
+    if zone_tau_soften != 1.0:
+        raw_zone_tau = math_node("ADD", 1.0, math_node("MULTIPLY", math_node("SUBTRACT", raw_zone_tau, 1.0), zone_tau_soften))
+    zoned_tau = math_node("MULTIPLY", denier_tau, raw_zone_tau)
+    toe_tau = math_node("ADD", 1.0, math_node("MULTIPLY", toe_mask, toe_tau_mult))
+    tau = math_node("MULTIPLY", math_node("MULTIPLY", zoned_tau, stretch_tau), toe_tau, "Effective optical depth")
+
+    geometry = graph.node("ShaderNodeNewGeometry").outputs
+    ndotv = _view_alignment(graph, geometry, geometry["Normal"])
     if grazing_edge_boost:
-        geometry = graph.node("ShaderNodeNewGeometry").outputs
-        ndotv = _view_alignment(graph, geometry, geometry["Normal"])
-        rim = graph.math("POWER", graph.math("SUBTRACT", 1.0, ndotv), 2.6)
-        # The contour adjustment targets dark fabric, including custom oil colors.
-        boost = graph.map_range(inputs[COLOR], 0.02, 0.12, grazing_edge_boost, 0.0, "Dark fabric rim strength")
-        tau = graph.math("MULTIPLY", tau, graph.math("ADD", 1.0, graph.math("MULTIPLY", rim, boost)), "Grazing optical depth")
-    concave_tau = graph.math("MULTIPLY", concavity, 0.95)
-    wrinkle_tau = graph.math("ADD", wrinkles["Wrinkle Tau Add"], concave_tau)
-    sheer = graph.subgroup(sheer_tree, {
-        "Tau_eff": tau, "Knee Stretch": knee, "Grazing Rim Strength": inputs[GRAZING],
-        "Wrinkle Tau Add": wrinkle_tau, "Yarn Mask": 1.0,
-    })
-    alpha = graph.math("MULTIPLY", sheer["Final Alpha"], zones["Visible Mask"], "Final alpha")
+        rim = math_node("POWER", math_node("SUBTRACT", 1.0, ndotv), 2.3)
+        # Apply full grazing optical-depth buildup to BOTH dark AND saturated colored stockings (purple/burgundy),
+        # tapering off only for pale white/flesh colors (luma > 0.20..0.55).
+        col_luma = graph.luminance(effective_color, "Grazing rim luma gate")
+        boost = graph.map_range(col_luma, 0.20, 0.55, grazing_edge_boost, 0.0, "Dark & chromatic rim strength")
+        tau = math_node("MULTIPLY", tau, math_node("ADD", 1.0, math_node("MULTIPLY", rim, boost)), "Grazing optical depth")
+
+    # Apply Beer-Lambert chromatic absorption (deepens colored stockings at grazing, warms stretched zones).
+    effective_color = _beer_lambert_absorb(graph, effective_color, ndotv, knee, tau)
+
+    concave_tau = math_node("MULTIPLY", concavity, 0.95)
+    wrinkle_height = wrinkles["Wrinkle Height"]
+    crease_dark = 1.0
+    if popliteal_creases:
+        # Confine 1-3 crisp flexion folds strictly to concave popliteal fossa / anterior ankle bends!
+        hollow = graph.map_range(concavity, 0.12, 0.48, 0.0, 1.0, "Popliteal/ankle concavity")
+        fold_warp = math_node("MULTIPLY", math_node("SUBTRACT", graph.noise(uv, 12.0, 2.0, label="Crease organic drift"), 0.5), 0.018)
+        fold_phase = math_node("MULTIPLY", math_node("ADD", height, fold_warp), 115.0)
+        fold_wave = math_node("POWER", math_node("SUBTRACT", 1.0, math_node("ABSOLUTE", math_node("SINE", fold_phase))), 2.2)
+        sharp_crease = math_node("MULTIPLY", math_node("MULTIPLY", fold_wave, hollow), inputs[WRINKLES], "Sharp joint flexion folds")
+        wrinkle_height = math_node("SUBTRACT", wrinkle_height, math_node("MULTIPLY", sharp_crease, 1.15))
+        concave_tau = math_node("ADD", concave_tau, math_node("MULTIPLY", sharp_crease, 1.55))
+        crease_dark = graph.mix("FLOAT", sharp_crease, 1.0, 0.56, "Popliteal fold shadow")
+    wrinkle_tau = math_node("ADD", wrinkles["Wrinkle Tau Add"], concave_tau)
 
     graph.column = 4
-    warp = graph.wave(uv, "X", 950.0, 0.6, "Nylon warp")
-    weft = graph.wave(uv, "Y", 1150.0, 0.4, "Nylon weft")
-    yarn = graph.noise(uv, 1600.0, 4.0, 0.60, "Nylon yarn grain")
-    weave = graph.mix("FLOAT", 0.35, graph.math("MULTIPLY", warp, weft), yarn)
-    fade = _detail_fade(graph, distance)
-    strength = graph.math("MULTIPLY", inputs[KNIT], fade)
-    strength = graph.mix("FLOAT", cuff, strength, 0.0)
-    normal = graph.bump(weave, strength, knit_distance, label="Micro-weave bump")
-    wrinkle_strength = graph.math("MULTIPLY", inputs[WRINKLES], 0.42)
-    normal = graph.bump(wrinkles["Wrinkle Height"], wrinkle_strength, wrinkle_distance, normal, "Compression wrinkles")
-    normal = _cuff_normal(graph, uv, cuff, fade, normal)
-    return alpha, zones, normal, height, toe_mask
+    knit_h, knit_strength, pore_tau_scale, knit_glint, fade = _macro_jersey_knit(graph, uv, distance, inputs[KNIT], cuff, wet["core"])
+    tau = math_node("MULTIPLY", tau, pore_tau_scale, "Macro jersey pore transmission")
+    normal = graph.bump(knit_h, knit_strength, knit_distance, label="Single-jersey micro-weave")
+    wrinkle_strength = math_node("MULTIPLY", inputs[WRINKLES], 0.62 if popliteal_creases else 0.42)
+    macro_normal = graph.bump(wrinkle_height, wrinkle_strength, wrinkle_distance, label="Macro wrinkles for coat")
+    normal = graph.bump(wrinkle_height, wrinkle_strength, wrinkle_distance, normal, "Compression wrinkles")
+    tau, normal, coat_normal, color_gain, wet_grazing = _apply_shared_v24_effects(
+        graph, inputs, uv, u, height, distance, zones, normal, macro_normal,
+        tau, effective_color, fade, wet, style, tears, seam, open_toe, ombre_factor,
+    )
+    if popliteal_creases:
+        color_gain = math_node("MULTIPLY", color_gain, crease_dark)
+    # Attenuate wrinkle optical depth in soaked fabric so wet white stockings turn genuinely skin-clinging translucent!
+    wrinkle_tau_wet = math_node("MULTIPLY", wrinkle_tau, math_node("SUBTRACT", 1.0, math_node("MULTIPLY", math_node("MULTIPLY", wet["core"], wet["translucency"]), 0.82)))
+    sheer = graph.subgroup(sheer_tree, {
+        "Tau_eff": tau, "Knee Stretch": knee, "Grazing Rim Strength": wet_grazing,
+        "Wrinkle Tau Add": wrinkle_tau_wet, "Yarn Mask": 1.0,
+    })
+    sheer_under_lace = math_node("MULTIPLY", sheer["Final Alpha"], style["lace_join"])
+    lace_cov = math_node("MAXIMUM", style["lace_alpha"], sheer_under_lace, "Overlap sheer under bottom lace scallop")
+    coverage = graph.mix("FLOAT", style["lace"], sheer["Final Alpha"], lace_cov, "3-tier French lace coverage")
+    coverage = graph.mix("FLOAT", open_toe["is_piping"], coverage, 0.86)
+    alpha = math_node("MAXIMUM", math_node("MULTIPLY", coverage, lobe_visible), math_node("MULTIPLY", open_toe["contact_shadow"], 0.21), "Final alpha")
+    finish = {
+        "cuff": cuff, "cuff_hard": cuff_hard, "visible": final_visible, "lobe_visible": lobe_visible,
+        "stripe": style["stripe"], "is_lace": style["is_lace"],
+        "athletic_band": style["athletic_band"], "ombre_factor": ombre_factor,
+        "seam_arch": seam["arch"],
+        "coat_normal": coat_normal, "macro_normal": macro_normal,
+        "color_gain": color_gain, "knit_glint": knit_glint, "ndotv": ndotv,
+    }
+    return alpha, finish, normal, height, toe_mask, effective_color, wet
 
 
-def _toe_finish(graph, toe, roughness, specular):
+def _toe_finish(graph, toe, roughness, specular, knit_glint=None):
     roughness = graph.math("ADD", roughness, graph.math("MULTIPLY", toe, 0.18))
     specular = graph.math("MULTIPLY", specular, graph.mix("FLOAT", toe, 1.0, 0.50))
-    return graph.clamp(roughness, 0.0, 1.0), specular
+    if knit_glint is not None:
+        # Macro (<0.55m) silver-white diagonal yarn filament glint (matches 夹指袜 (6).jpg right panel).
+        specular = graph.clamp(graph.math("ADD", specular, graph.math("MULTIPLY", knit_glint, 0.38)), 0.0, 1.0)
+        roughness = graph.math("SUBTRACT", roughness, graph.math("MULTIPLY", knit_glint, 0.16))
+    return graph.clamp(roughness, 0.08, 1.0), specular
 
 
-def _sheer_surface(graph, fabric, zones, shadow_guard):
-    visible = zones["Visible Mask"]
+def _sheer_surface(graph, fabric, finish, shadow_guard, *, shadow_rgba=None, cuff_shadow_rgba=None):
+    visible = finish["visible"]
     clear = graph.transparent()
     surface = graph.mix_shader(visible, clear, fabric, "Clear above cuff")
-    shadow_tint = graph.mix("FLOAT", zones["Cuff Mask"], 0.86, 0.48, "Elastic cuff contact shadow")
-    guarded_color = graph.mix("FLOAT", shadow_guard, shadow_tint, 1.0, "Neutral shadow transmission")
-    shadow_color = graph.mix("FLOAT", visible, 1.0, guarded_color)
+    if shadow_rgba is not None and cuff_shadow_rgba is not None:
+        shadow_tint = graph.mix("RGBA", finish["cuff"], shadow_rgba, cuff_shadow_rgba, "Tinted shadow")
+        guarded_color = graph.mix("RGBA", shadow_guard, shadow_tint, _WHITE)
+        shadow_color = graph.mix("RGBA", visible, _WHITE, guarded_color)
+    else:
+        is_lace = finish.get("is_lace")
+        cuff_sh = graph.mix("FLOAT", is_lace, 0.48, 0.84, "Lighter shadow for sheer lace") if is_lace is not None else 0.48
+        shadow_tint = graph.mix("FLOAT", finish["cuff"], 0.86, cuff_sh, "Cuff contact shadow")
+        guarded_color = graph.mix("FLOAT", shadow_guard, shadow_tint, 1.0, "Neutral shadow transmission")
+        shadow_color = graph.mix("FLOAT", visible, 1.0, guarded_color)
     shadow_ray = graph.node("ShaderNodeLightPath").outputs["Is Shadow Ray"]
     return {_SHADER_OUTPUT: graph.mix_shader(shadow_ray, surface, graph.transparent(shadow_color), "Shadow rays")}
 
@@ -744,26 +2065,75 @@ def _sheer_surface(graph, fabric, zones, shadow_guard):
 def _build_matte(graph, inputs):
     graph.column = 1
     uv, tangent, distance, knee = _uv_inputs(graph)
-    alpha, zones, normal, height, toe = _sheer_foundation(
-        graph, inputs, uv, distance, knee, 0.00012, grazing_edge_boost=0.55,
+    alpha, finish, normal, height, toe, effective_color, wet = _sheer_foundation(
+        graph, inputs, uv, distance, knee, 0.00028, grazing_edge_boost=0.55,
     )
     graph.column = 5
-    roughness, specular = _toe_finish(graph, toe, inputs[ROUGHNESS], inputs[SPECULAR])
-    fabric = _cuff_principled(graph, inputs, height, zones["Cuff Mask"], zones["Visible Mask"], {
-        "Base Color": inputs[COLOR], "IOR": 1.53, "Alpha": alpha, "Normal": normal, "Tangent": tangent,
+    roughness, specular = _toe_finish(graph, toe, inputs[ROUGHNESS], inputs[SPECULAR], finish["knit_glint"])
+    fabric = _cuff_principled(graph, inputs, height, {
+        "Base Color": effective_color, "IOR": 1.53, "Alpha": alpha, "Normal": normal, "Tangent": tangent,
         "Roughness": roughness, "Specular IOR Level": specular, "Specular Tint": (0.55, 0.52, 0.50, 1.0),
         "Coat Weight": 0.0, "Sheen Weight": 0.18, "Sheen Roughness": 0.56, "Sheen Tint": (0.10, 0.10, 0.12, 1.0),
-    }, cuff_sheen=0.18)
+    }, wet, finish, cuff_sheen=0.18)
     graph.column = 6
-    return _sheer_surface(graph, fabric, zones, inputs[SHADOW_GUARD])
+    return _sheer_surface(graph, fabric, finish, inputs[SHADOW_GUARD])
+
+
+def _build_sheer_matte(graph, inputs):
+    """Soft-focus 18D matte flesh stocking built on unified Beer-Lambert optical foundation."""
+    graph.column = 1
+    uv, tangent, distance, knee = _uv_inputs(graph)
+    alpha, finish, normal, height, toe, effective_color, wet = _sheer_foundation(
+        graph, inputs, uv, distance, knee, 0.00020,
+        wrinkle_distance=0.0012, tau_scale=0.61, zone_tau_soften=0.16,
+        toe_tau_mult=1.20, use_toe_coord=True,
+    )
+    graph.column = 5
+    roughness, specular = _toe_finish(graph, toe, inputs[ROUGHNESS], inputs[SPECULAR], finish["knit_glint"])
+    fabric = _cuff_principled(graph, inputs, height, {
+        "Base Color": effective_color, "IOR": 1.53, "Alpha": alpha, "Normal": normal, "Tangent": tangent,
+        "Roughness": roughness, "Specular IOR Level": specular, "Specular Tint": inputs[SPECULAR_TINT],
+        "Coat Weight": 0.0, "Sheen Weight": inputs[SHEEN_WEIGHT], "Sheen Roughness": 0.58, "Sheen Tint": inputs[SHEEN_TINT],
+        "Subsurface Weight": inputs[SUBSURFACE], "Subsurface Scale": 0.0018, "Subsurface Radius": (1.0, 0.62, 0.52),
+    }, wet, finish, cuff_sheen=0.22, cuff_ao=0.06, cuff_lip=0.97)
+    graph.column = 6
+    return _sheer_surface(
+        graph, fabric, finish, inputs[SHADOW_GUARD],
+        shadow_rgba=(0.94, 0.89, 0.85, 1.0), cuff_shadow_rgba=(0.82, 0.76, 0.72, 1.0),
+    )
+
+
+def _build_velvet_white(graph, inputs):
+    """60D velvet milky-white/grey stocking with warm backlit sheen, bone-tip translucency, and crisp joint creases."""
+    graph.column = 1
+    uv, tangent, distance, knee = _uv_inputs(graph)
+    alpha, finish, normal, height, toe, effective_color, wet = _sheer_foundation(
+        graph, inputs, uv, distance, knee, 0.00030,
+        wrinkle_distance=0.0022, tau_scale=0.245, toe_tau_mult=1.30,
+        use_toe_coord=True, popliteal_creases=True,
+    )
+    graph.column = 5
+    roughness, specular = _toe_finish(graph, toe, inputs[ROUGHNESS], inputs[SPECULAR], finish["knit_glint"])
+    wet_sss = graph.math("MULTIPLY", inputs[SUBSURFACE], _wet_attenuation(graph, wet["core"], 0.70))
+    fabric = _cuff_principled(graph, inputs, height, {
+        "Base Color": effective_color, "IOR": 1.53, "Alpha": alpha, "Normal": normal, "Tangent": tangent,
+        "Roughness": roughness, "Specular IOR Level": specular, "Specular Tint": inputs[SPECULAR_TINT],
+        "Coat Weight": 0.0, "Sheen Weight": inputs[SHEEN_WEIGHT], "Sheen Roughness": 0.44, "Sheen Tint": inputs[SHEEN_TINT],
+        "Subsurface Weight": wet_sss, "Subsurface Scale": 0.0024, "Subsurface Radius": (1.0, 0.58, 0.48),
+    }, wet, finish, cuff_sheen=0.45, cuff_ao=0.12, cuff_lip=0.95)
+    graph.column = 6
+    return _sheer_surface(
+        graph, fabric, finish, inputs[SHADOW_GUARD],
+        shadow_rgba=(0.96, 0.94, 0.92, 1.0), cuff_shadow_rgba=(0.85, 0.82, 0.80, 1.0),
+    )
 
 
 def _build_pearl(graph, inputs):
     graph.column = 1
     uv, tangent, distance, knee = _uv_inputs(graph)
-    alpha, zones, normal, height, toe = _sheer_foundation(graph, inputs, uv, distance, knee, 0.00009)
-    cuff = zones["Cuff Mask"]
-
+    alpha, finish, normal, height, toe, effective_color, wet = _sheer_foundation(
+        graph, inputs, uv, distance, knee, 0.00009,
+    )
     graph.column = 5
     grains = graph.node("ShaderNodeTexVoronoi", "Pinpoint micro-flakes", feature="F1", voronoi_dimensions="2D")
     graph.bind(grains, {"Vector": uv, "Scale": inputs["微闪颗粒密度"], "Randomness": 1.0})
@@ -774,8 +2144,7 @@ def _build_pearl(graph, inputs):
     raw_flake = graph.math("MULTIPLY", cell_pick, dot)
     fade = graph.map_range(distance, 0.30, 3.20, 1.0, 0.55, "Star distance visibility")
     flake = graph.math("MULTIPLY", raw_flake, graph.math("MULTIPLY", fade, inputs["微闪颗粒强度"]))
-    cuff_hard = graph.map_range(cuff, 0.15, 0.35, 0.0, 1.0, "Hard cuff mask")
-    flake = graph.math("MULTIPLY", flake, graph.math("SUBTRACT", 1.0, cuff_hard))
+    flake = graph.math("MULTIPLY", flake, graph.math("SUBTRACT", 1.0, finish["cuff_hard"]))
 
     graph.column = 6
     normal_color = graph.node("ShaderNodeCombineColor", "Encoded tangent-space normal", mode="RGB")
@@ -797,68 +2166,130 @@ def _build_pearl(graph, inputs):
     delta = graph.vector("SUBTRACT", star_normal, geometry["Normal"])
     flake_delta = graph.vector("SCALE", delta, graph.math("MULTIPLY", flake, max_strength))
     normal = graph.vector("NORMALIZE", graph.vector("ADD", normal, flake_delta))
-    base_color = graph.mix("RGBA", graph.math("MULTIPLY", flake, 0.06), inputs[COLOR], inputs[PEARL_TINT])
+    base_color = graph.mix("RGBA", graph.math("MULTIPLY", flake, 0.06), effective_color, inputs[PEARL_TINT])
     roughness = graph.mix("FLOAT", flake, inputs[ROUGHNESS], 0.10)
     specular = graph.mix("FLOAT", flake, inputs[SPECULAR], 0.92)
     roughness, specular = _toe_finish(graph, toe, roughness, specular)
 
     graph.column = 7
-    fabric = _cuff_principled(graph, inputs, height, cuff, zones["Visible Mask"], {
+    fabric = _cuff_principled(graph, inputs, height, {
         "Base Color": base_color, "IOR": 1.53, "Alpha": alpha, "Normal": normal,
         "Roughness": roughness, "Specular IOR Level": specular, "Metallic": graph.math("MULTIPLY", flake, 0.72),
         "Emission Color": inputs[PEARL_TINT], "Emission Strength": emission,
         "Coat Weight": 0.0, "Anisotropic IOR Level": inputs["丝缎各向异性"],
         "Anisotropic Rotation": inputs[HIGHLIGHT_ROTATION], "Tangent": tangent,
         "Sheen Weight": inputs[SHEEN_WEIGHT], "Sheen Roughness": inputs["珠光柔度"], "Sheen Tint": inputs[SHEEN_TINT],
-    })
+    }, wet, finish)
     graph.column = 8
-    return _sheer_surface(graph, fabric, zones, inputs[SHADOW_GUARD])
+    return _sheer_surface(graph, fabric, finish, inputs[SHADOW_GUARD])
 
 
 def _build_oil(graph, inputs):
+    """Dual-lobe horse-oil stocking: broad anisotropic satin under-lobe + razor-sharp uncolored
+    white dielectric clearcoat film (energy-balanced so base Specular & Coat never double-stack Fresnel).
+    V2.3 defaults stay zero-regression (Coat Weight=0.0, Roughness=0.29); raising 油亮清漆强度
+    to 0.75-0.90 & 油光柔度 to 0.05-0.10 unlocks authentic liquid horse-oil sheen.
+    """
     graph.column = 1
     uv, tangent, distance, knee = _uv_inputs(graph)
-    alpha, zones, normal, height, toe = _sheer_foundation(
-        graph, inputs, uv, distance, knee, 0.00007, wrinkle_distance=0.00042, grazing_edge_boost=0.55,
+    alpha, finish, normal, height, toe, effective_color, wet = _sheer_foundation(
+        graph, inputs, uv, distance, knee, 0.00030, wrinkle_distance=0.00050,
+        grazing_edge_boost=0.95, popliteal_creases=True,
     )
 
     graph.column = 5
-    tension = graph.math("MULTIPLY", knee, inputs["紧绷增亮强度"])
-    roughness = graph.math("SUBTRACT", inputs[ROUGHNESS], graph.math("MULTIPLY", tension, 0.15))
+    math_node = graph.math
+    tension = math_node("MULTIPLY", knee, inputs["紧绷增亮强度"])
+    roughness = math_node("SUBTRACT", inputs[ROUGHNESS], math_node("MULTIPLY", tension, 0.14))
     roughness = graph.clamp(roughness, inputs[TENSION_ROUGHNESS_MIN], 0.60)
-    roughness, specular = _toe_finish(graph, toe, roughness, inputs[SPECULAR])
+    roughness, specular = _toe_finish(graph, toe, roughness, inputs[SPECULAR], finish["knit_glint"])
+
+    # Energy-conserving dual-lobe balance: attenuate base Specular & extreme-grazing Coat so dark/purple
+    # contours stay deep & jewel-saturated while tibia & kneecap catch a razor-sharp pure white liquid ribbon!
+    coat_w_raw = graph.clamp(inputs["油亮清漆强度"], 0.0, 1.0)
+    base_spec = graph.mix("FLOAT", coat_w_raw, specular, math_node("MULTIPLY", specular, 0.38), "Prevent double Fresnel")
+    grazing_rim = math_node("POWER", graph.clamp(math_node("SUBTRACT", 1.0, finish["ndotv"]), 0.0, 1.0), 3.0)
+    coat_w = math_node("MULTIPLY", coat_w_raw, graph.mix("FLOAT", grazing_rim, 0.84, 0.38), "Keep grazing contours deep")
+
+    # Low-frequency micro-perturbed Coat Normal with subtle underlying knit weave breaks the
+    # clearcoat ribbon into realistic sheer nylon liquid glints instead of smooth latex!
+    oil_ripple = graph.noise(uv, 24.0, 2.0, 0.45, "Oil film micro-undulation")
+    oil_base_nrm = graph.vector("NORMALIZE", graph.mix("VECTOR", 0.48, finish["macro_normal"], normal))
+    oil_coat_nrm = graph.bump(oil_ripple, 0.24, 0.00052, oil_base_nrm, "Liquid oil film normal")
+    coat_active = graph.map_range(coat_w_raw, 0.02, 0.15, 0.0, 1.0)
+    wet_active = math_node("GREATER_THAN", math_node("MAXIMUM", wet["core"], wet["drop_mask"]), 0.001)
+    oil_or_base_nrm = graph.mix("VECTOR", coat_active, normal, oil_coat_nrm)
+    final_coat_nrm = graph.mix("VECTOR", wet_active, oil_or_base_nrm, finish["coat_normal"])
+    oil_finish = {**finish, "coat_normal": final_coat_nrm}
+    # Subtle micro-knit roughness glint preserves weave readability beneath liquid sheen even after denoising.
+    oil_knit_rough = math_node("MULTIPLY", math_node("SUBTRACT", 0.5, finish["knit_glint"]), 0.075)
+    oil_coat_rough = graph.clamp(
+        math_node("ADD", math_node("ADD", inputs["油光柔度"], math_node("MULTIPLY", oil_ripple, 0.095)), oil_knit_rough),
+        0.070, 1.0,
+    )
 
     graph.column = 6
-    fabric = _cuff_principled(graph, inputs, height, zones["Cuff Mask"], zones["Visible Mask"], {
-        "Base Color": inputs[COLOR], "IOR": inputs[NYLON_IOR], "Alpha": alpha, "Normal": normal,
-        "Roughness": roughness, "Specular IOR Level": specular, "Specular Tint": inputs[SPECULAR_TINT],
-        "Coat Weight": graph.clamp(inputs["油亮清漆强度"], 0.0, 0.25), "Coat Normal": normal,
-        "Coat Roughness": graph.math("MAXIMUM", inputs["油光柔度"], 0.38), "Coat IOR": inputs[NYLON_IOR],
+    fabric = _cuff_principled(graph, inputs, height, {
+        "Base Color": effective_color, "IOR": inputs[NYLON_IOR], "Alpha": alpha, "Normal": normal,
+        "Roughness": roughness, "Specular IOR Level": base_spec, "Specular Tint": inputs[SPECULAR_TINT],
+        "Coat Weight": coat_w, "Coat Normal": final_coat_nrm,
+        "Coat Roughness": oil_coat_rough, "Coat IOR": 1.44,
         "Coat Tint": _WHITE, "Sheen Weight": inputs[SHEEN_WEIGHT], "Sheen Roughness": 0.55, "Sheen Tint": inputs[SHEEN_TINT],
         "Anisotropic IOR Level": inputs["纵向拉光强度"], "Anisotropic Rotation": inputs[HIGHLIGHT_ROTATION],
         "Tangent": tangent,
-    })
+    }, wet, oil_finish)
     graph.column = 7
-    return _sheer_surface(graph, fabric, zones, inputs[SHADOW_GUARD])
+    return _sheer_surface(graph, fabric, oil_finish, inputs[SHADOW_GUARD])
 
 
-_ARCHITECTURES = {
-    "BLACK": ("RE_丝袜预设_哑光V23", _MATTE_INPUTS, _build_matte),
-    "FISHNET": ("RE_丝袜预设_渔网V23", _FISHNET_INPUTS, _build_fishnet),
-    "PEARL": ("RE_丝袜预设_珠光V23", _PEARL_INPUTS, _build_pearl),
-    "OIL": ("RE_丝袜预设_马油V23", _OIL_INPUTS, _build_oil),
+_PRESET_ARCH = {
+    "BLACK_60D": "MATTE",
+    "WHITE_15D": "MATTE",
+    "WHITE_60D": "VELVET_WHITE",
+    "MATTE_FLESH": "SHEER_MATTE",
+    "FISHNET": "FISHNET",
+    "PEARL_BLACK": "PEARL",
+    "PEARL_FLESH": "PEARL",
+    "OIL_BLACK": "OIL",
+    "OIL_FLESH": "OIL",
 }
+_ARCHITECTURES = {
+    "MATTE": ("RE_丝袜预设_哑光V24", _MATTE_INPUTS, _build_matte),
+    "SHEER_MATTE": ("RE_丝袜预设_薄哑光V24", _SHEER_MATTE_INPUTS, _build_sheer_matte),
+    "VELVET_WHITE": ("RE_丝袜预设_天鹅绒白V24", _VELVET_WHITE_INPUTS, _build_velvet_white),
+    "FISHNET": ("RE_丝袜预设_渔网V24", _FISHNET_INPUTS, _build_fishnet),
+    "PEARL": ("RE_丝袜预设_珠光V24", _PEARL_INPUTS, _build_pearl),
+    "OIL": ("RE_丝袜预设_马油V24", _OIL_INPUTS, _build_oil),
+}
+_V23_GROUP_NAMES = {
+    "MATTE": "RE_丝袜预设_哑光V23",
+    "SHEER_MATTE": "RE_丝袜预设_薄哑光V23",
+    "VELVET_WHITE": "RE_丝袜预设_天鹅绒白V23",
+    "FISHNET": "RE_丝袜预设_渔网V23",
+    "PEARL": "RE_丝袜预设_珠光V23",
+    "OIL": "RE_丝袜预设_马油V23",
+}
+_REFINED_EFFECTS_KEY = "re_silk_refined_effects"
 
 
 def uses_metric_uv(preset_id):
-    return preset_id.split("_", 1)[0] in _ARCHITECTURES
+    return preset_id in _PRESET_ARCH
+
+
+def _shader_input_sockets(tree):
+    if hasattr(tree, "interface"):
+        return (item for item in tree.interface.items_tree if item.item_type == "SOCKET" and item.in_out == "INPUT")
+    return tree.inputs
 
 
 def _ensure_shader_group(architecture):
     name, input_specs, build = _ARCHITECTURES[architecture]
+    required = {label for label, *_ in input_specs}
     for group in bpy.data.node_groups:
-        if (group.name == name or group.name.startswith(name + ".")) and group.get("re_silk_builder_ver") == BUILDER_VERSION:
-            return group
+        if ((group.name == name or group.name.startswith(name + "."))
+                and group.get("re_silk_builder_ver") == BUILDER_VERSION and group.get(_REFINED_EFFECTS_KEY)):
+            if required.issubset(socket.name for socket in _shader_input_sockets(group)):
+                return group
 
     tree = bpy.data.node_groups.new(name, "ShaderNodeTree")
     try:
@@ -874,6 +2305,7 @@ def _ensure_shader_group(architecture):
         graph.column += 1
         graph.bind(graph.node("NodeGroupOutput"), shaders)
         tree["re_silk_builder_ver"] = BUILDER_VERSION
+        tree[_REFINED_EFFECTS_KEY] = True
     except Exception:
         bpy.data.node_groups.remove(tree)
         raise
@@ -887,6 +2319,16 @@ def _preset_overrides(preset_id, engine_key, overrides=_PRESET_OVERRIDES, eevee_
     return values
 
 
+def get_factory_defaults(preset_id, engine_key):
+    architecture = _PRESET_ARCH.get(preset_id)
+    if architecture is None:
+        return {}
+    _, input_specs, _ = _ARCHITECTURES[architecture]
+    values = {name: default for name, default, *_ in input_specs}
+    values.update(_preset_overrides(preset_id, engine_key))
+    return values
+
+
 def _build_material(name, preset_id, engine_key, architecture):
     shader_group = _ensure_shader_group(architecture)
     mat = bpy.data.materials.new(name)
@@ -895,7 +2337,7 @@ def _build_material(name, preset_id, engine_key, architecture):
         mat.node_tree.nodes.clear()
         graph = _ShaderGraph(mat.node_tree)
         instance = graph.node("ShaderNodeGroup", node_tree=shader_group)
-        graph.bind(instance, _preset_overrides(preset_id, engine_key))
+        graph.bind(instance, get_factory_defaults(preset_id, engine_key))
         mat.diffuse_color = instance.inputs[COLOR].default_value
 
         graph.column = 2
@@ -907,11 +2349,11 @@ def _build_material(name, preset_id, engine_key, architecture):
     return mat
 
 
-def _same_default(value, default):
+def _same_default(value, default, *, rgba_abs_tol=1e-7):
     if isinstance(default, (int, float)):
         return math.isclose(value, default, rel_tol=1e-6, abs_tol=1e-7)
     return all(
-        math.isclose(channel, expected, rel_tol=1e-6, abs_tol=1e-7)
+        math.isclose(channel, expected, rel_tol=1e-6, abs_tol=rgba_abs_tol)
         for channel, expected in zip(value, default)
     )
 
@@ -919,50 +2361,55 @@ def _same_default(value, default):
 def _upgrade_material_shader(mat, preset_id, engine_key, architecture):
     tree = mat.node_tree
     if tree is None:
-        return
-    group_name, input_specs, _ = _ARCHITECTURES[architecture]
-    new_defaults = {name: default for name, default, *_ in input_specs}
-    new_defaults.update(_preset_overrides(preset_id, engine_key))
+        return False
+    upgraded = False
+    new_defaults = get_factory_defaults(preset_id, engine_key)
+    group_name = _ARCHITECTURES[architecture][0]
     for node in tree.nodes:
         if node.bl_idname != "ShaderNodeGroup" or node.node_tree is None:
             continue
         previous = node.node_tree
         previous_name = previous.name.split(".", 1)[0]
         version = previous.get("re_silk_builder_ver")
-        if architecture == "BLACK" and previous_name == SHADER_GROUP_PREFIX + "V2":
-            old_overrides = _LEGACY_MATTE_OVERRIDES[engine_key]
-        elif previous_name == group_name and version in {"2.3.0", "2.3.1"}:
-            overrides = _V230_PRESET_OVERRIDES if version == "2.3.0" else _V231_PRESET_OVERRIDES
-            old_overrides = _preset_overrides(preset_id, engine_key, overrides, _V23_OLD_EEVEE_KNIT)
-        elif previous_name == group_name and version in {"2.3.2", "2.3.3"}:
-            overrides = _V232_PRESET_OVERRIDES if version == "2.3.2" else _V233_PRESET_OVERRIDES
-            old_overrides = _preset_overrides(preset_id, engine_key, overrides, _V232_EEVEE_KNIT)
-        elif previous_name == group_name and version in {"2.4.0", "2.4.1"}:
-            old_overrides = _preset_overrides(preset_id, engine_key)
+        legacy = previous_name == SHADER_GROUP_PREFIX + "V2" and preset_id in {"BLACK_60D", "WHITE_15D"}
+        # Earlier V24 groups share this builder version. Carry all their values forward.
+        earlier_group = (
+            previous_name == group_name and version == BUILDER_VERSION
+            and (not previous.get(_REFINED_EFFECTS_KEY) or any(name not in node.inputs for name in new_defaults))
+        )
+        if earlier_group:
+            old_defaults = {}
+        elif legacy:
+            overrides = _LEGACY_WHITE_OVERRIDES if preset_id == "WHITE_15D" else _LEGACY_MATTE_OVERRIDES
+            old_overrides = overrides[engine_key]
+        elif (previous_name in (_V23_GROUP_NAMES[architecture], group_name,
+                                _ARCHITECTURES["MATTE"][0] if preset_id == "MATTE_FLESH" else "")
+                and version in _V23_MIGRATION_DEFAULTS):
+            old_overrides = _preset_overrides(preset_id, engine_key, *_V23_MIGRATION_DEFAULTS[version])
         else:
             continue
 
-        if hasattr(previous, "interface"):
-            sockets = (
-                item for item in previous.interface.items_tree
-                if item.item_type == "SOCKET" and item.in_out == "INPUT"
-            )
-        else:
-            sockets = previous.inputs
-        old_defaults = {socket.name: socket.default_value for socket in sockets if hasattr(socket, "default_value")}
-        old_defaults.update(old_overrides)
+        if not earlier_group:
+            old_defaults = {socket.name: socket.default_value for socket in _shader_input_sockets(previous)
+                            if hasattr(socket, "default_value")}
+            old_defaults.update(old_overrides)
 
         # Refresh factory values and retain edits such as a custom cuff height.
+        # Blender 5.2 can slightly convert legacy colors when appending a material.
+        color_abs_tol = 0.004 if legacy else 1e-7
         values = new_defaults.copy()
         for socket in node.inputs:
             name = socket.name
             if name not in new_defaults:
                 continue
             value = tuple(socket.default_value) if socket.type == "RGBA" else socket.default_value
-            if name in old_defaults and _same_default(value, old_defaults[name]):
+            if name in old_defaults and _same_default(
+                value, old_defaults[name], rgba_abs_tol=color_abs_tol if name == COLOR else 1e-7,
+            ):
                 value = new_defaults[name]
-            values[name] = value
-        if preset_id == "FISHNET" and FISHNET_DENSITY in node.inputs and FISHNET_WIDTH in node.inputs:
+            values[name] = min(value, 1.0) if name == OPEN_TOE_STYLE else value
+        if (preset_id == "FISHNET" and not earlier_group and version != "2.5.0"
+                and FISHNET_DENSITY in node.inputs and FISHNET_WIDTH in node.inputs):
             density_socket = node.inputs[FISHNET_DENSITY]
             width_socket = node.inputs[FISHNET_WIDTH]
             for size, (old_density, old_width) in _LEGACY_FISHNET_SIZES.items():
@@ -974,26 +2421,46 @@ def _upgrade_material_shader(mat, preset_id, engine_key, architecture):
                     values[FISHNET_DENSITY] = new_density
                     values[FISHNET_WIDTH] = new_width
                     break
-        update_diffuse = COLOR in values and COLOR in old_defaults and _same_default(mat.diffuse_color, old_defaults[COLOR])
+        update_diffuse = COLOR in old_defaults and _same_default(
+            mat.diffuse_color, old_defaults[COLOR], rgba_abs_tol=color_abs_tol,
+        )
+        if legacy and _same_default(mat.diffuse_color, (0.8, 0.8, 0.8, 1.0), rgba_abs_tol=color_abs_tol):
+            update_diffuse = True
 
         # Saved groups can have different socket identifiers across Blender versions.
-        incoming = [(link.from_socket, link.to_socket.name) for link in tree.links if link.to_node == node]
-        outgoing = [(link.from_socket.name, link.to_socket) for link in tree.links if link.from_node == node]
+        incoming = [link for link in tree.links if link.to_node == node]
+        outgoing = [link for link in tree.links if link.from_node == node]
         output_names = (_SHADER_OUTPUT, _EEVEE_FISHNET_OUTPUT) if architecture == "FISHNET" else (_SHADER_OUTPUT,)
-        if any(name not in new_defaults for _, name in incoming) or any(name not in output_names for name, _ in outgoing):
+        if (any(link.to_socket.name not in new_defaults for link in incoming)
+                or any(link.from_socket.name not in output_names for link in outgoing)):
             continue
-        node.node_tree = _ensure_shader_group(architecture)
+        new_group = _ensure_shader_group(architecture)
+        sources = [(link.from_socket, link.to_socket.name, getattr(link, "is_muted", False)) for link in incoming]
+        targets = [(link.from_socket.name, link.to_socket, getattr(link, "is_muted", False)) for link in outgoing]
+        for link in (*incoming, *outgoing):
+            tree.links.remove(link)
+        node.node_tree = new_group
         _ShaderGraph(tree).bind(node, values)
-        for source, name in incoming:
-            target = node.inputs[name]
-            if not any(link.from_socket == source for link in target.links):
-                tree.links.new(source, target)
-        for name, target in outgoing:
-            source = node.outputs[name]
-            if not any(link.to_socket == target for link in source.links):
-                tree.links.new(source, target)
+        restored = [(source, node.inputs[name], muted) for source, name, muted in sources]
+        restored.extend((node.outputs[name], target, muted) for name, target, muted in targets)
+        for source, target, muted in restored:
+            link = tree.links.new(source, target)
+            if muted and not link.is_property_readonly("is_muted"):
+                link.is_muted = True
         if update_diffuse:
             mat.diffuse_color = values[COLOR]
+        upgraded = True
+    return upgraded
+
+
+def upgrade_material_shader(mat):
+    """Upgrade a recognized local material in place, including numbered copies."""
+    if mat is not None and mat.library is None:
+        preset_id, engine_key = identify_material(mat)
+        architecture = _PRESET_ARCH.get(preset_id)
+        if architecture is not None:
+            return _upgrade_material_shader(mat, preset_id, engine_key, architecture)
+    return False
 
 
 def ensure_material(preset_id, engine_key, *, current=None):
@@ -1002,9 +2469,9 @@ def ensure_material(preset_id, engine_key, *, current=None):
         mat = current
     else:
         mat = bpy.data.materials.get(name)
-    architecture = preset_id.split("_", 1)[0]
+    architecture = _PRESET_ARCH.get(preset_id)
     if mat is None:
-        if architecture in _ARCHITECTURES:
+        if architecture is not None:
             mat = _build_material(name, preset_id, engine_key, architecture)
         else:
             _check_preset_file()
@@ -1013,7 +2480,7 @@ def ensure_material(preset_id, engine_key, *, current=None):
             mat = next(iter(data_to.materials), None)
         if mat is None:
             raise RuntimeError(f"未能加载材质: {name}")
-    elif architecture in _ARCHITECTURES:
+    elif architecture is not None and mat.library is None:
         _upgrade_material_shader(mat, preset_id, engine_key, architecture)
     configure_material_engine_flags(mat, preset_id, engine_key)
     mat.use_fake_user = True

@@ -3,3 +3,14 @@ __pycache__/
 *.blend1
 .DS_Store
 Thumbs.db
+
+# Local QA assets, test models, reference photos and historical draft archives
+handoff_assets/
+测试模型/
+丝袜实物参考图_PNG/
+*.docx
+releases/re_preset.blend
+releases/readme.txt
+releases/*.7z
+releases/re_silk_addon_v2.2_*.zip
+releases/re_silk_addon_v2.4_*.zip

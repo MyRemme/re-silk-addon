@@ -35,13 +35,20 @@ def dot(a, b):
     return (a * b).sum(-1)
 
 
-def intersections(faces, skin):
+def intersections(faces, skin, *, self_faces=None):
     """Separating-axis test on non-degenerate triangles with overlapping boxes."""
     lo, hi = skin.min(1), skin.max(1)
     count = 0
     for start in range(0, len(faces), 256):
         batch = faces[start:start + 256]
         i, j = np.where(((batch.max(1)[:, None] >= lo) & (batch.min(1)[:, None] <= hi)).all(2))
+        if self_faces is not None:
+            # Count each non-adjacent self-intersection once. Neighbouring
+            # triangles sharing a legal vertex or edge are not penetrations.
+            separate = (i + start < j) & ~(
+                self_faces[i + start, :, None] == self_faces[j, None, :]
+            ).any(axis=(1, 2))
+            i, j = i[separate], j[separate]
         if not len(i):
             continue
         a, b = batch[i], skin[j]
@@ -94,7 +101,9 @@ def inspect(path):
         assert len(local) and pipe[near].any() and not pipe[near].all()
         worst = local[np.argmax(angles[local])]
         cloth = clipped_faces(p, near[~pipe[near].any(1)], d)
-        yield dict(pose=path.stem, side=side, clipped_hits=intersections(cloth, patch),
+        yield dict(pose=path.stem, side=side,
+                   skin_self_pairs=intersections(patch, patch, self_faces=bt[roi]),
+                   clipped_hits=intersections(cloth, patch),
                    pipe_hits=intersections(p[near[pipe[near].all(1)]], patch),
                    turns_over_90=int((angles[local] > 90).sum()), max_turn_deg=float(angles[worst]),
                    worst_turn_mm=centers[worst].tolist())
@@ -106,7 +115,7 @@ def run(folder):
     report = dict(scope='V32 THONG, interpolated SDF < 0, second web. Turns measured in the posed web box.',
                   cases=cases)
     (folder / 'sections.json').write_text(json.dumps(report, indent=2), encoding='utf8')
-    for name in ('clipped_hits', 'pipe_hits', 'turns_over_90'):
+    for name in ('skin_self_pairs', 'clipped_hits', 'pipe_hits', 'turns_over_90'):
         print(name, sum(row[name] for row in cases))
     assert not any(row['clipped_hits'] or row['pipe_hits'] for row in cases), 'Skin intersections detected'
 

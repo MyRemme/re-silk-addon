@@ -418,10 +418,25 @@ class CYRENE_SILK_OT_fit_snapshot(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _sequence_template(scene):
+    """Keep Blender's frame placeholders and dotted names intact."""
+    from pathlib import Path
+    render = scene.render
+    if not render.filepath:
+        return str(Path(bpy.app.tempdir) / 're_silk_fit_')
+    path = bpy.path.abspath(render.filepath)
+    if path.endswith(('/', '\\')) or Path(path).is_dir():
+        return str(Path(path) / 'frame_')
+    ext = render.file_extension
+    if render.use_file_extension and ext and path.lower().endswith(ext.lower()):
+        return path[:-len(ext)]
+    return path
+
+
 class CYRENE_SILK_OT_render_fit_sequence(bpy.types.Operator):
     bl_idname='cyrene_silk.render_fit_sequence'
     bl_label='逐帧校对渲染序列'
-    bl_description='按场景起止帧逐帧求解接触并输出静帧序列（支持闭趾/凉鞋/人字夹趾与多件鞋饰外衣），结束后自动恢复场景，不改动骨架与动作'
+    bl_description='按场景范围、帧步长和覆盖设置输出静帧序列，提示残余接触帧。Cycles 仅使用 OptiX 或 CUDA，结束后恢复设置'
     bl_options={'REGISTER'}
 
     @classmethod
@@ -430,8 +445,11 @@ class CYRENE_SILK_OT_render_fit_sequence(bpy.types.Operator):
         return context.mode=='OBJECT' and obj is not None and obj.type=='MESH' and bool(obj.get(TAG))
 
     def execute(self,context):
+        from contextlib import ExitStack
+        from time import perf_counter
         from pathlib import Path
         from . import POSE_REFIT_MOD
+        from .cycles_gpu52 import check_device, sequence_device
         from .surface_contact import FrameFit
         obj=context.object
         refit=obj.modifiers.get(POSE_REFIT_MOD)
@@ -442,37 +460,69 @@ class CYRENE_SILK_OT_render_fit_sequence(bpy.types.Operator):
         if scene.camera is None:
             self.report({'ERROR'},'请先在场景中设置活动相机')
             return {'CANCELLED'}
-        body=refit.target
-        shoes,clothes=_fit_targets(context,obj,body)
-        mode,opening=_cutout_state(obj)
-        start_frame=scene.frame_current
-        orig_path=scene.render.filepath
-        raw_path=bpy.path.abspath(orig_path) if orig_path else ''
-        base_path=Path(raw_path) if raw_path else Path(bpy.app.tempdir)/'re_silk_fit_'
-        prefix=str(base_path/'frame_') if (raw_path.endswith(('/', '\\')) or base_path.is_dir()) else str(base_path.with_suffix(''))
-        fit=FrameFit(obj,body,shoes,clothes)
-        rendered=0
-        flagged=0
+        render = scene.render
+        if render.is_movie_format:
+            self.report({'ERROR'}, '逐帧校对需要静帧格式，请将输出格式改为 PNG 或 OpenEXR 等图像格式')
+            return {'CANCELLED'}
+        body = refit.target
+        shoes, clothes = _fit_targets(context, obj, body)
+        start_frame, subframe = scene.frame_current, scene.frame_subframe
+        orig_path = render.filepath
+        template = _sequence_template(scene)
+        rendered = skipped = contacts = 0
+        flagged = []
+        fit = None
+        frames_to_render = range(scene.frame_start, scene.frame_end + 1, scene.frame_step)
         try:
-            for f in range(scene.frame_start,scene.frame_end+1):
-                scene.frame_set(f)
-                _,summary=fit.prepare(mode,opening=opening)
-                if not summary['ok']:
-                    flagged+=1
-                scene.render.filepath=f'{prefix}{f:04d}'
-                if bpy.ops.render.render(write_still=True)!={'FINISHED'}:
-                    raise RuntimeError(f'第 {f} 帧渲染中断')
-                rendered+=1
+            with ExitStack() as stack, ExitStack() as copies:
+                for f in frames_to_render:
+                    render.filepath = template
+                    path = render.frame_path(frame=f)
+                    if not render.use_overwrite and Path(path).exists():
+                        skipped += 1
+                        continue
+                    scene.frame_set(f)
+                    if not rendered:
+                        backend = stack.enter_context(sequence_device(scene))
+                        if (backend and len(frames_to_render) > 1 and scene.cyrene_silk.fit_persistent_data
+                                and not render.use_persistent_data):
+                            stack.callback(setattr, render, 'use_persistent_data', False)
+                            render.use_persistent_data = True
+                    started = perf_counter()
+                    mode, opening = _cutout_state(obj)
+                    if fit is None or not fit.resume_frame():
+                        copies.close()
+                        fit = FrameFit(obj, body, shoes, clothes)
+                        copies.callback(fit.close)
+                    try:
+                        summary = fit.prepare(mode, opening=opening)[1]
+                        solved = perf_counter()
+                        if not summary['ok']:
+                            contacts += 1
+                            if len(flagged) < 12:
+                                flagged.append(f)
+                            print(f'RE Silk 第 {f} 帧仍有接触 {summary}', flush=True)
+                        render.filepath = path
+                        check_device(scene, backend)
+                        if bpy.ops.render.render(write_still=True) != {'FINISHED'}:
+                            raise RuntimeError('渲染中断')
+                        rendered += 1
+                        print(f'RE_FIT frame={f} ok={int(summary["ok"])} '
+                              f'fit_s={solved-started:.4f} render_s={perf_counter()-solved:.4f} '
+                              f'persistent={int(render.use_persistent_data)}', flush=True)
+                    finally:
+                        fit.release_frame()
         except Exception as exc:
-            self.report({'ERROR'},str(exc))
+            self.report({'ERROR'}, f'第 {f} 帧校对失败（已输出 {rendered} 帧） {exc}')
             return {'CANCELLED'}
         finally:
-            fit.close()
-            scene.render.filepath=orig_path
-            scene.frame_set(start_frame)
-        msg=f'逐帧校对渲染完成，共 {rendered} 帧'
+            render.filepath = orig_path
+            scene.frame_set(start_frame, subframe=subframe)
+        msg = f'逐帧校对已输出 {rendered} 帧，跳过已有文件 {skipped} 帧'
         if flagged:
-            msg+=f'（其中 {flagged} 帧仍有残余接触，请检查局部边界）'
+            frames = '、'.join(map(str, flagged))
+            more = '…（完整列表见系统控制台）' if contacts > len(flagged) else ''
+            msg += f'，{contacts} 帧仍有接触，请检查第 {frames} 帧{more}'
         self.report({'WARNING' if flagged else 'INFO'},msg)
         return {'FINISHED'}
 

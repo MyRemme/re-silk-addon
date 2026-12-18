@@ -56,6 +56,25 @@ def visible(d):
         keep=np.vstack((keep,boundary))
     return p,keep,t[pipe[t].all(1)],edges
 
+def _project_cut_corrections(points, sdf, edges, delta):
+    """Transfer motion of interpolated cut samples to their actual mesh edges."""
+    indices = np.asarray(edges, dtype=np.int32)
+    a, b = sdf[indices].T
+    fraction = (.00020-a)/(b-a)
+    weights = np.stack((1-fraction, fraction), axis=1)
+    # Least-norm displacement of the two end points for one cut sample.
+    # Average competing constraints on shared vertices instead of summing them.
+    active = np.linalg.norm(delta, axis=1) > 1e-8
+    ids, weights = indices[active], weights[active]
+    if not len(ids):
+        return
+    steps = delta[active] / (weights**2).sum(axis=1, keepdims=True)
+    unique, inverse, count = np.unique(ids.ravel(), return_inverse=True, return_counts=True)
+    change = np.zeros((len(unique), 3), dtype=points.dtype)
+    np.add.at(change, inverse, (steps[:, None, :]*weights[:, :, None]).reshape(-1, 3))
+    points[unique] += change / count[:, None]
+
+
 def classify(d):
     t=d['wt']
     if not len(t):
@@ -317,11 +336,29 @@ def surface_pass(d):
                 if not pairs:break
                 shift=move_clear(p,faces,[k for j,k in pairs],skin,.00060,.002,8)
                 summary['adjust_mm']=max(summary['adjust_mm'],shift)
+            solved_cut = p[len(d['s']):] if ix == 0 and edge else None
             d['s'][:]=p[:len(d['s'])]
             p,t,h,edge=visible(d)
             shell=tree(p,faces)
             bs=skin.overlap(shell)
             ns=nail.overlap(shell) if nail else []
+            if solved_cut is not None and (bs or ns):
+                # Re-clipping discards temporary vertices. Accept a transfer
+                # only if the rebuilt surface actually has fewer contacts.
+                n = len(d['s'])
+                delta = solved_cut - p[n:]
+                _project_cut_corrections(d['s'], d['sdf'], edge, delta)
+                candidate = visible(d)[0]
+                trial = tree(candidate, faces)
+                skin_hits = skin.overlap(trial)
+                nail_hits = nail.overlap(trial) if nail else []
+                if (len(skin_hits) <= len(bs) and len(nail_hits) <= len(ns)
+                        and len(skin_hits)+len(nail_hits) < len(bs)+len(ns)):
+                    shift = np.linalg.norm(candidate[:n]-p[:n], axis=1).max()
+                    summary['cut_mm'] = round(float(shift)*1000, 4)
+                    p, shell, bs, ns = candidate, trial, skin_hits, nail_hits
+                else:
+                    d['s'][:] = p[:n]
             if original is not None and (bs or ns):
                 shift = clear_inset_nails(p,faces,original,skin,nail,bs+ns)
                 summary['adjust_mm'] = max(summary['adjust_mm'],shift)
@@ -482,7 +519,7 @@ def _extract_mesh_group(group, ctx, ref_inv, need_rest=False):
     return all_v, all_t, all_m, np.asarray(mat_names), slices, inv_mats, all_r
 
 
-def extract(mode, o, body, rest=None, outer=None, opening=0.48):
+def extract(mode, o, body, rest=None, outer=None, opening=0.48, *, transforms=None):
     import bpy
     d = {}
     ctx = bpy.context.evaluated_depsgraph_get()
@@ -518,7 +555,9 @@ def extract(mode, o, body, rest=None, outer=None, opening=0.48):
     shoes = _normalize_group(rest)
     garments = _normalize_group(outer)
     for k, group, need_rest in (('w', shoes, True), ('c', garments, False)):
-        v, t, mid, names, _, _, r_arr = _extract_mesh_group(group, ctx, ref_inv, need_rest=need_rest)
+        v, t, mid, names, slices, inverses, r_arr = _extract_mesh_group(group, ctx, ref_inv, need_rest=need_rest)
+        if transforms is not None:
+            transforms[k] = (slices, inverses)
         d[k] = v
         d[k + 't'] = t
         d[k + 'm'] = mid
@@ -538,44 +577,67 @@ class FrameFit:
         self.garments = _normalize_group(garment)
         self.objects = (sock, body, *self.shoes, *self.garments)
         self.hides = [ob.hide_render for ob in self.objects]
+        self._active = True
         self.copies = {}
         self._copy_entries = []
 
         def _make_copy(key, ob, group_key, idx):
             copy = bpy.data.objects.new('RE_Fit_' + ob.name, bpy.data.meshes.new('Fitted'))
-            bpy.context.scene.collection.objects.link(copy)
-            copy.matrix_world = ob.matrix_world
             self.copies[key] = copy
+            bpy.context.scene.collection.objects.link(copy)
             self._copy_entries.append((key, ob, group_key, idx))
             copy.hide_render = ob.hide_render
             ob.hide_render = True
 
-        _make_copy('s', sock, 's', 0)
-        for idx, ob in enumerate(self.shoes):
-            if ob.hide_render:
-                continue
-            key = 'w' if len(self.shoes) == 1 else f'w_{idx}'
-            _make_copy(key, ob, 'w', idx)
-        for idx, ob in enumerate(self.garments):
-            key = 'c' if len(self.garments) == 1 else f'c_{idx}'
-            _make_copy(key, ob, 'c', idx)
+        try:
+            _make_copy('s', sock, 's', 0)
+            for group_key, group in (('w', self.shoes), ('c', self.garments)):
+                for idx, ob in enumerate(group):
+                    if group_key == 'w' and ob.hide_render:
+                        continue
+                    key = group_key if len(group) == 1 else f'{group_key}_{idx}'
+                    _make_copy(key, ob, group_key, idx)
+        except Exception:
+            self.close()
+            raise
+
+    def release_frame(self):
+        """Restore sources before the next frame evaluates animated visibility."""
+        if self._active:
+            for ob, hide in zip(self.objects, self.hides):
+                if ob.hide_render != hide:
+                    ob.hide_render = hide
+            self._active = False
+
+    def resume_frame(self):
+        """Reuse object IDs only while the same render participants are active."""
+        if self.hides != [ob.hide_render for ob in self.objects]:
+            return False
+        self._active = True
+        for _, ob, _, _ in self._copy_entries:
+            ob.hide_render = True
+        return True
 
     def prepare(self, mode, opening=0.48):
         import bpy
         ctx = bpy.context.evaluated_depsgraph_get()
         ref_inv = self.body.matrix_world.inverted_safe()
-        d = extract(mode, self.sock, self.body, self.shoes, self.garments, opening=opening)
+        transforms = {}
+        d = extract(mode, self.sock, self.body, self.shoes, self.garments,
+                    opening=opening, transforms=transforms)
         sock_mat = ref_inv @ self.sock.matrix_world
         sock_inv = None
         if not np.allclose(np.asarray(sock_mat), np.eye(4), atol=1e-7):
             m_arr = np.asarray(sock_mat)
             d['s'][:] = d['s'] @ m_arr[:3, :3].T + m_arr[:3, 3]
             sock_inv = np.asarray(sock_mat.inverted_safe())
-        _, _, _, _, w_slices, w_invs, _ = _extract_mesh_group(self.shoes, ctx, ref_inv)
-        _, _, _, _, c_slices, c_invs, _ = _extract_mesh_group(self.garments, ctx, ref_inv)
+        for key in 'sbwc':
+            if not np.isfinite(d[key]).all():
+                raise ValueError('网格坐标无效，请检查当前帧的骨架和修改器')
         summary = surface_pass(d)
         for key, ob, group_key, idx in self._copy_entries:
             copy = self.copies[key]
+            copy.matrix_world = ob.matrix_world
             old = copy.data
             copy.data = bpy.data.meshes.new_from_object(ob.evaluated_get(ctx), preserve_all_data_layers=True, depsgraph=ctx)
             if not old.users:
@@ -583,17 +645,16 @@ class FrameFit:
             if group_key == 's':
                 positions = d['s']
                 inv = sock_inv
-            elif group_key == 'w':
-                lo, hi = w_slices[idx]
-                positions = d['w'][lo:hi]
-                inv = w_invs[idx]
             else:
-                lo, hi = c_slices[idx]
-                positions = d['c'][lo:hi]
-                inv = c_invs[idx]
+                slices, inverses = transforms[group_key]
+                lo, hi = slices[idx]
+                positions = d[group_key][lo:hi]
+                inv = inverses[idx]
             if inv is not None and len(positions):
                 positions = (positions @ inv[:3, :3].T + inv[:3, 3]).astype('f')
             if len(positions):
+                if not np.isfinite(positions).all():
+                    raise ValueError(f'{ob.name} 校对后出现无效坐标')
                 copy.data.vertices.foreach_set('co', positions.ravel())
             copy.data.update()
         return d, summary
@@ -607,6 +668,5 @@ class FrameFit:
                 bpy.data.meshes.remove(mesh)
         self.copies.clear()
         self._copy_entries.clear()
-        for ob, hide in zip(self.objects, self.hides):
-            ob.hide_render = hide
+        self.release_frame()
 

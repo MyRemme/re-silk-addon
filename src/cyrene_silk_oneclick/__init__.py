@@ -3351,6 +3351,11 @@ class CyreneSilkSettings(PropertyGroup):
         description="在骨骼与矫正平滑之后、物理驱动之前将丝袜回贴至原素体，消除屈膝脚踝架空（自动屏蔽连指脚尖）",
         default=True,
     )
+    fit_persistent_data: BoolProperty(
+        name="校对序列复用 Cycles 数据",
+        description="多帧校对期间临时启用持久数据，减少重复加载。显存紧张时可关闭并沿用场景设置",
+        default=True,
+    )
     clear_split_normals: BoolProperty(
         name="清除丝袜自定义拆分法线",
         description="清除 MMD .pmx 导入遗留的静态拆分法线，防止屈膝后侧面出现横向折线",
@@ -4146,6 +4151,8 @@ class CYRENE_SILK_PT_main(Panel):
                     if active:
                         sw_box.operator("cyrene_silk.bake_contacts")
                         sw_box.operator("cyrene_silk.fit_snapshot")
+                        if context.scene.render.engine == 'CYCLES':
+                            sw_box.prop(settings, "fit_persistent_data")
                         sw_box.operator("cyrene_silk.render_fit_sequence")
 
             row2 = sw_box.row(align=True)

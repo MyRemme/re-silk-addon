@@ -29,7 +29,7 @@ HEM_DATA_PACKED_ATTR = "RE_Hem_Data"
 
 PIPING_MOD_NAME = "RE_丝袜实体锁边"
 PIPING_GN_NAME = "RE_丝袜实体包边V24"
-PIPING_GN_VERSION = "2.4.9"
+PIPING_GN_VERSION = "2.4.10"
 
 TOE_COORD_VERSION = 7
 TOE_COORD_VERSION_KEY = "re_silk_toe_coord_version"
@@ -1222,24 +1222,37 @@ def _build_piping_gn_group() -> bpy.types.NodeTree:
         diff=vmath('SUBTRACT',pos_src.outputs[0],contact,200,0)
         signed=vmath('DOT_PRODUCT',diff,normal,400,0)
         distance=vmath('LENGTH',diff,None,400,-220)
-        # Measure opposing skin wall along +normal from contact + 0.02mm.
+        # A fixed 20 micron bias can skip a nearly closed web. The first
+        # outward-facing hit is an exit from overlapping skin, not free space.
+        bias = offset * .002
         eps_nrm=new("ShaderNodeVectorMath",(loc+200,-2520),operation="SCALE")
         link(normal,eps_nrm.inputs[0])
-        eps_nrm.inputs["Scale"].default_value=0.00002
+        eps_nrm.inputs["Scale"].default_value=bias
         ray_start=vmath('ADD',contact,eps_nrm.outputs[0],400,-670)
         opp_ray=new("GeometryNodeRaycast",(loc+600,-2520),data_type="FLOAT",label="Opposing toe wall")
         link(skin.outputs["Geometry"],opp_ray.inputs["Target Geometry"])
         link(ray_start,opp_ray.inputs["Source Position"])
         link(normal,opp_ray.inputs["Ray Direction"])
-        opp_ray.inputs["Ray Length"].default_value=max(offset*3.0,0.0025)
-        wall_w=scalar('ADD',opp_ray.outputs["Hit Distance"],0.00002,800,-670)
+        opp_ray.inputs["Ray Length"].default_value=offset*24.
+        facing=vmath('DOT_PRODUCT',normal,opp_ray.outputs["Hit Normal"],800,-920)
+        entering=scalar('LESS_THAN',facing,0.,1000,-920)
+        depth=scalar('MULTIPLY',opp_ray.outputs["Hit Distance"],entering,1200,-920)
+        wall_w=scalar('ADD',depth,bias,800,-670)
         wall_cap=scalar('MULTIPLY',wall_w,channel_share,1000,-670)
         capped_off=scalar('MINIMUM',offset,wall_cap,1200,-670)
         safe_off=new("GeometryNodeSwitch",(loc+1400,-2520),input_type="FLOAT",label="Channel-safe offset")
         link(opp_ray.outputs["Is Hit"],safe_off.inputs["Switch"])
         sock_in(safe_off,"False","VALUE").default_value=offset
         link(capped_off,sock_in(safe_off,"True","VALUE"))
-        correction=scalar('MAXIMUM',scalar('SUBTRACT',sock_out(safe_off,"Output","VALUE"),signed,600,0),0.,800,0)
+        push=scalar('SUBTRACT',sock_out(safe_off,"Output","VALUE"),signed,600,0)
+        correction=scalar('MAXIMUM',push,0.,800,0)
+        # In a confined channel also retract overshoot from the preceding
+        # shrinkwrap. In open space preserve the artist's original profile.
+        narrow=scalar('LESS_THAN',wall_w,offset*2.,1200,-1150)
+        retract=scalar('MULTIPLY',narrow,opp_ray.outputs["Is Hit"],1400,-1150)
+        over=scalar('MINIMUM',scalar('SUBTRACT',scalar('MULTIPLY',wall_w,.49,800,-1150),
+                                     signed,1000,-1350),0.,1200,-1350)
+        correction=scalar('ADD',correction,scalar('MULTIPLY',retract,over,1400,-1350),1600,0)
         local=scalar('LESS_THAN',distance,.0030,600,-220)
         vector=new("ShaderNodeVectorMath",(loc+1020,-1850),operation="SCALE")
         link(normal,vector.inputs[0])

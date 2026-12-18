@@ -425,6 +425,15 @@ def inspect(mode,frame):
         clip.knee(mesh,q,tr,pipe,row)
     if dance:
         clip.finish(row,q,tr,mask,pipe,mesh)
+        if compat and original and any(part['extra'] for part in row['clothes']):
+            # The live modifier stack can add garment contacts. Check the
+            # exact pose with the same solver used by the sequence operator.
+            from contextlib import closing
+            from cyrene_silk_oneclick.surface_contact import FrameFit
+            with closing(FrameFit(o, body, rest, outer)) as fit:
+                _, fitted = fit.prepare(*a.mmd_fit._cutout_state(o))
+            row['fitted'] = fitted
+            print('GARMENT FIT', mode, frame, fitted, flush=True)
     if dance and mode=='THONG' and o.data.attributes.get(a.toe_web.SHOE):
         # Keep a second evaluated view of the same deform stack before the
         # GN piping operation splits the visible boundary and drops seam IDs.
@@ -474,6 +483,8 @@ elif motion and stage=='check':
             assert not sum(c['pairs'] for c in row['contact']),row
             assert not sum(v for k,v in row['skin_parts'].items() if 'Nail' not in k)
             assert all(k['stretch'] for k in row['knees'])
+            if original and any(part['extra'] for part in row['clothes']):
+                assert row['fitted']['ok'], row
         clip.pose(0)
         if original:
             # Exercise the user-facing operators on the isolated replay, never on the user's rig.

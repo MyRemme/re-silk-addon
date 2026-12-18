@@ -71,6 +71,18 @@ class SurfaceContactUnitTests(unittest.TestCase):
         self.assertEqual(len(keep), 2)
         self.assertEqual(len(vp), 5)
 
+    def test_cut_motion_survives_reclipping(self):
+        p = np.zeros((3, 3), dtype='f')
+        sdf = np.array([-.001, .003, -.001], dtype='f')
+        delta = np.array([[0., .0004, 0.]], dtype='f')
+        self.sc._project_cut_corrections(p, sdf, [(0, 1)], delta)
+        np.testing.assert_allclose(.7*p[0] + .3*p[1], delta[0], atol=1e-9)
+        np.testing.assert_array_equal(p[2], 0.)
+        expected = p.copy()
+        p[:] = 0
+        self.sc._project_cut_corrections(p, sdf, [(0, 1), (1, 0)], np.repeat(delta, 2, axis=0))
+        np.testing.assert_allclose(p, expected, atol=1e-9)
+
     def test_normalize_group_handles_none_single_and_list(self):
         obj1 = NS(data=object())
         obj2 = NS(data=object())

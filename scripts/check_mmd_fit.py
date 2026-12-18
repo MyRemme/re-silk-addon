@@ -3,7 +3,7 @@
 Run via:
   $env:RE_SILK_PACKAGE_DIR = '<pkg_dir>'
   blender -b --factory-startup --disable-autoexec --offline-mode -t 2 `
-    --python-exit-code 1 -P scripts/test_mmd_fit_blender.py -- <run_subdir>
+    --python-exit-code 1 -P scripts/check_mmd_fit.py -- <fresh_run_subdir> [cycles [nocache|soak]]
 """
 import math
 import os
@@ -114,6 +114,198 @@ def _make_garment_band(name, z0, z1, radius, height=1.0):
     return ob
 
 
+def _soak(out, sock, body, garments, socket):
+    """Render four repeated 60-frame motions. Compare the actual fitted vertices."""
+    import json
+    import numpy as np
+    from unittest.mock import patch
+    from cyrene_silk_oneclick import surface_contact as sc
+
+    scene = bpy.context.scene
+    scene.frame_start, scene.frame_end, scene.frame_step = 1, 240, 1
+    scene.render.filepath = str(out / 'loop_####')
+    rig = body.find_armature()
+    knee = rig.pose.bones['左ひざ']
+    knee.rotation_mode = 'XYZ'
+    band, trim = garments
+    for f in range(1, 241):
+        phase = 2 * math.pi * ((f - 1) % 60) / 60
+        knee.rotation_euler.x = 0.10 * math.sin(phase)
+        knee.keyframe_insert('rotation_euler', frame=f)
+        band.location.x = 0.025 * math.cos(phase)
+        band.keyframe_insert('location', frame=f)
+        trim.hide_render = 81 <= f <= 120
+        trim.keyframe_insert('hide_render', frame=f)
+        socket.default_value = .46 + .04 * math.sin(phase)
+        socket.keyframe_insert('default_value', frame=f)
+    scene.frame_set(2, subframe=.25)
+    reference, stats, sessions = {}, [], []
+    prepare = sc.FrameFit.prepare
+    initial = (len(bpy.data.objects), len(bpy.data.meshes))
+
+    def record(fit, mode, opening):
+        f = scene.frame_current
+        data, summary = prepare(fit, mode, opening)
+        core = data['s'][~data['pipe']]
+        assert np.isfinite(core).all() and len(core)
+        phase = (f-1) % 60
+        if phase not in reference:
+            reference[phase] = core.copy()
+        drift = float(np.linalg.norm(core-reference[phase], axis=1).max())
+        assert drift < 1e-5, (f, drift)
+        assert len(bpy.data.objects) == initial[0]+3 and len(bpy.data.meshes) == initial[1]+3
+        for key, original, _, _ in fit._copy_entries:
+            copy = fit.copies[key]
+            assert original.hide_render
+            assert copy.hide_render == (original == trim and 81 <= f <= 120)
+            assert (copy.matrix_world.translation-original.matrix_world.translation).length < 1e-6
+        if not sessions or sessions[-1] is not fit:
+            sessions.append(fit)
+        stats.append(dict(frame=f, ok=bool(summary['ok']), drift_m=drift,
+                          vertices=len(core), correction_mm=summary['adjust_mm']))
+        return data, summary
+
+    with patch.object(sc.FrameFit, 'prepare', record):
+        assert bpy.ops.cyrene_silk.render_fit_sequence() == {'FINISHED'}
+    assert initial == (len(bpy.data.objects), len(bpy.data.meshes))
+    assert (scene.frame_current, scene.frame_subframe) == (2, .25)
+    assert [s['frame'] for s in stats] == list(range(1, 241))
+    assert len(sessions) == 3, len(sessions)
+    for f in range(1, 241):
+        assert (out / f'loop_{f:04d}.png').read_bytes().startswith(b'\x89PNG')
+    report = dict(frames=stats, sessions=len(sessions), contacts=sum(not s['ok'] for s in stats),
+                  peak_drift_m=max(s['drift_m'] for s in stats))
+    (out / 'soak.json').write_text(json.dumps(report, indent=2), encoding='utf8')
+    assert not report['contacts'], 'Residual contact in the synthetic loop, see soak.json'
+    print('PASS SOAK', len(stats), report['contacts'], report['peak_drift_m'], flush=True)
+
+
+def _check_sequence(out, addon, sock, body, garments, cycles):
+    from unittest.mock import Mock, patch
+    from cyrene_silk_oneclick import surface_contact as sc
+    scene = bpy.context.scene
+    render = scene.render
+    camera = bpy.data.objects.new('TestCamera', bpy.data.cameras.new('TestCamera'))
+    scene.collection.objects.link(camera)
+    scene.camera = camera
+    camera.location.z = 4.0
+    scene.frame_start, scene.frame_end, scene.frame_step = 1, 5, 2
+    scene.frame_set(2, subframe=0.25)
+    render.engine = 'BLENDER_WORKBENCH'
+    render.image_settings.file_format = 'PNG'
+    render.use_overwrite = False
+    render.use_file_extension = True
+    template = str(out / 'take.v2.###.png')
+    render.filepath = template
+    render.resolution_x = render.resolution_y = 32
+    render.resolution_percentage = 100
+    sentinel = out / 'take.v2.003.png'
+    with sentinel.open('xb') as fp:
+        fp.write(b'keep')
+    originals = (sock, body, *garments)
+    initial = [ob.hide_render for ob in originals]
+    counts = (len(bpy.data.objects), len(bpy.data.meshes), len(bpy.data.scenes))
+
+    def restored():
+        assert (scene.frame_current, scene.frame_subframe) == (2, 0.25)
+        assert render.filepath == template, render.filepath
+        assert [ob.hide_render for ob in originals] == initial
+        assert (len(bpy.data.objects), len(bpy.data.meshes), len(bpy.data.scenes)) == counts
+        assert sentinel.read_bytes() == b'keep'
+
+    garment = garments[0]
+    for frame, x in ((1, 0.0), (5, 0.04)):
+        garment.location.x = x
+        garment.keyframe_insert(data_path='location', frame=frame)
+    session = sc.FrameFit(sock, body, None, garments)
+    try:
+        for frame, x in ((1, 0.0), (5, 0.04)):
+            scene.frame_set(frame)
+            session.prepare(*addon.mmd_fit._cutout_state(sock))
+            assert abs(session.copies['c_0'].matrix_world.translation.x - x) < 1e-6
+    finally:
+        session.close()
+        scene.frame_set(2, subframe=0.25)
+    restored()
+
+    # A solver error occurs after copies are linked but before any render is requested.
+    def fail(data):
+        raise RuntimeError('intentional contact failure')
+
+    solve = sc.surface_pass
+    sc.surface_pass = fail
+    try:
+        bpy.ops.cyrene_silk.render_fit_sequence()
+        raise AssertionError('expected an operator error')
+    except RuntimeError as exc:
+        assert 'intentional contact failure' in str(exc), exc
+    finally:
+        sc.surface_pass = solve
+    restored()
+    print('PASS SEQUENCE_TRANSFORM_AND_ROLLBACK', flush=True)
+
+    # Exercise a keyed material and warnings without an actual Workbench render.
+    socket = addon.get_stocking_shader_group_node(sock).inputs[addon.materials.OPEN_TOE]
+    for frame, value in ((1, 0.4), (5, 0.6)):
+        socket.default_value = value
+        socket.keyframe_insert(data_path='default_value', frame=frame)
+    observed = []
+    prepare = sc.FrameFit.prepare
+
+    def track(fit, mode, opening):
+        observed.append((scene.frame_current, mode, round(opening, 2)))
+        data, summary = prepare(fit, mode, opening)
+        summary['ok'] = scene.frame_current != 5
+        return data, summary
+
+    operator = addon.mmd_fit.CYRENE_SILK_OT_render_fit_sequence
+    reporter = Mock()
+    with patch.object(addon.mmd_fit, 'bpy', wraps=bpy) as stub, patch.object(sc.FrameFit, 'prepare', track):
+        stub.ops.render.render.return_value = {'FINISHED'}
+        assert operator.execute(reporter, bpy.context) == {'FINISHED'}
+        assert observed == [(1, 'SANDAL', 0.4), (5, 'SANDAL', 0.6)], observed
+        severity, message = reporter.report.call_args.args
+        assert severity == {'WARNING'} and '第 5 帧' in message, message
+        restored()
+        stub.ops.render.render.side_effect = [{'FINISHED'}, {'CANCELLED'}]
+        assert operator.execute(reporter, bpy.context) == {'CANCELLED'}
+        severity, message = reporter.report.call_args.args
+        assert severity == {'ERROR'} and '第 5 帧' in message and '已输出 1 帧' in message, message
+        restored()
+    print('PASS SEQUENCE_KEYED_OPENING_WARNING_AND_CANCEL', flush=True)
+    if not cycles:
+        return
+
+    render.engine = 'CYCLES'
+    scene.cyrene_silk.fit_persistent_data = 'nocache' not in sys.argv
+    render.use_persistent_data = False
+    scene.cycles.samples = 1
+    scene.cycles.use_denoising = False
+    prefs = bpy.context.preferences.addons['cycles'].preferences
+    prefs.refresh_devices()
+
+    def settings():
+        return (prefs.compute_device_type, scene.cycles.device,
+                {(d.type, d.id): d.use for d in prefs.devices})
+
+    before = settings()
+    if 'soak' in sys.argv:
+        _soak(out, sock, body, garments, socket)
+        assert settings() == before and not render.use_persistent_data
+        render.filepath = template
+        restored()
+        return
+    assert bpy.ops.cyrene_silk.render_fit_sequence() == {'FINISHED'}
+    restored()
+    assert settings() == before, (settings(), before)
+    assert not render.use_persistent_data
+    assert sorted(p.name for p in out.glob('take*')) == [
+        'take.v2.001.png', 'take.v2.003.png', 'take.v2.005.png']
+    for frame in (1, 5):
+        assert (out / f'take.v2.{frame:03}.png').read_bytes().startswith(b'\x89PNG')
+    print('PASS SEQUENCE_CYCLES_STEP_OVERWRITE_AND_RESTORE', flush=True)
+
+
 def main():
     args = sys.argv[sys.argv.index("--") + 1:]
     out = qa.BASE / args[0]
@@ -191,6 +383,7 @@ def main():
     sock.hide_render = False
     g1.hide_render = False
     g2.hide_render = False
+    _check_sequence(out, addon, sock, body, [g1, g2], 'cycles' in args[1:])
 
     # 4. Orphan cleanup: delete stocking directly, then clear residual mmd_fit from body!
     bpy.data.objects.remove(sock, do_unlink=True)

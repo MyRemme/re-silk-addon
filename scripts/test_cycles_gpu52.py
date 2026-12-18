@@ -6,20 +6,22 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace as NS
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 
 class GPUSelection(unittest.TestCase):
     def setUp(self):
-        self.devices = [NS(name=k, type=k, use=True) for k in ('CPU', 'CUDA', 'OPTIX')]
-        self.prefs = NS(devices=self.devices, refresh_devices=lambda: None)
+        self.devices = [NS(name=k, type=k, id=k, use=True) for k in ('CPU', 'CUDA', 'OPTIX')]
+        self.prefs = NS(devices=self.devices, refresh_devices=lambda: None, compute_device_type='NONE')
+        self.prefs.get_devices_for_type = lambda backend: self.devices
+        self.prefs.has_active_device = lambda: any(d.use and d.type != 'CPU' for d in self.devices)
         self.trials = []
         self.live = []
         self.fail = set()
-        self.scene = NS(render=NS(engine='CYCLES'), cycles=NS(), objects=[])
+        self.scene = NS(render=NS(engine='CYCLES'), cycles=NS(device='CPU', denoising_use_gpu=False), objects=[])
 
         def new(name):
-            trial = NS(name=name, render=NS(), cycles=NS())
+            trial = NS(name=name, render=NS(), cycles=NS(), collection=MagicMock())
             self.live.append(trial)
             return trial
 
@@ -33,21 +35,31 @@ class GPUSelection(unittest.TestCase):
             return {'FINISHED'}
 
         prefs = NS(addons={'cycles': NS(preferences=self.prefs)})
+        data = NS(scenes=NS(new=new, remove=self.live.remove), cameras=MagicMock(),
+                  meshes=MagicMock(), objects=MagicMock())
         bpy = NS(app=NS(background=True), context=NS(preferences=prefs),
-                 ops=NS(render=NS(render=render)), data=NS(scenes=NS(new=new, remove=self.live.remove)))
-        spec = importlib.util.spec_from_file_location('test_backend', Path(__file__).with_name('cycles_gpu52.py'))
+                 ops=NS(render=NS(render=render)), data=data)
+        self.bpy = bpy
+        src = Path(__file__).resolve().parents[1] / 'src' / 'cyrene_silk_oneclick'
+        spec = importlib.util.spec_from_file_location('test_backend', src / 'cycles_gpu52.py')
         self.module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, bpy=bpy):
             spec.loader.exec_module(self.module)
 
     def select(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            return self.module.configure(self.scene)
+            result = self.module.configure(self.scene)
+        self.assert_gpu()
+        return result
 
-    def tearDown(self):
+    def assert_gpu(self):
         self.assertFalse(self.devices[0].use)
         self.assertEqual(self.scene.cycles.device, 'GPU')
+
+    def tearDown(self):
         self.assertEqual(self.live, [])
+        for blocks in (self.bpy.data.cameras, self.bpy.data.meshes, self.bpy.data.objects):
+            self.assertEqual(blocks.new.call_count, blocks.remove.call_count)
 
     def test_optix_first(self):
         self.assertEqual(self.select(), 'OPTIX')
@@ -65,8 +77,52 @@ class GPUSelection(unittest.TestCase):
         self.assertEqual(self.select(), 'CUDA')
         self.assertEqual(self.trials, ['CUDA'])
 
+    def test_disconnected_devices_in_preferences_never_render(self):
+        self.prefs.get_devices_for_type = lambda backend: [self.devices[0]]
+        with self.assertRaisesRegex(RuntimeError, 'OPTIX.*CUDA'):
+            self.select()
+        self.assertEqual(self.trials, [])
+
+    def test_reject_cpu_reenabled_between_frames(self):
+        backend = self.select()
+        self.devices[0].use = True
+        with self.assertRaisesRegex(RuntimeError, 'exclusive'):
+            self.module.check_device(self.scene, backend)
+
     def test_both_fail(self):
         self.fail.update(('OPTIX', 'CUDA'))
         with self.assertRaisesRegex(RuntimeError, 'OPTIX.*CUDA'):
             self.select()
+        self.assert_gpu()
         self.assertEqual(self.trials, ['OPTIX', 'CUDA'])
+
+    def test_sequence_restores_preferences_even_on_failure(self):
+        self.bpy.app.background = False
+        self.devices[1].use = False
+        for failures in (set(), {'OPTIX'}, {'OPTIX', 'CUDA'}):
+            with self.subTest(failures=failures), contextlib.redirect_stdout(io.StringIO()):
+                self.fail = failures
+                expected = 'No working Cycles GPU' if len(failures) == 2 else 'interrupted'
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    with self.module.sequence_device(self.scene) as backend:
+                        self.assert_gpu()
+                        self.assertEqual(backend, 'CUDA' if failures else 'OPTIX')
+                        raise RuntimeError('interrupted')
+                self.assertEqual(self.prefs.compute_device_type, 'NONE')
+                self.assertEqual([d.use for d in self.devices], [True, False, True])
+                self.assertEqual(self.scene.cycles.device, 'CPU')
+                self.assertFalse(self.scene.cycles.denoising_use_gpu)
+
+    def test_non_cycles_no_probe(self):
+        self.scene.render.engine = 'BLENDER_EEVEE'
+        with self.module.sequence_device(self.scene) as backend:
+            self.assertIsNone(backend)
+        self.assertEqual(self.trials, [])
+
+    def test_background_script_calls_shared_probe(self):
+        spec = importlib.util.spec_from_file_location('entry', Path(__file__).with_name('cycles_gpu52.py'))
+        entry = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, bpy=self.bpy), contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(entry)
+            self.assertEqual(entry.configure(self.scene), 'OPTIX')
+        self.assert_gpu()

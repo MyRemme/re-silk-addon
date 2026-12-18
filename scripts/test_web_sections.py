@@ -29,6 +29,11 @@ class Sections(unittest.TestCase):
         self.assertEqual(intersections(face, face + [1.1, 1.1, 0.]), 0)
         self.assertEqual(intersections(face, face + [.9, .9, 0.]), 1)
 
+    def test_self_pairs_ignore_neighbours_and_reversed_duplicates(self):
+        points = np.vstack((self.face, self.skin[0], [2., 2., 0.]))
+        ids = np.array([[0, 1, 2], [3, 4, 5], [1, 2, 6]])
+        self.assertEqual(intersections(points[ids], points[ids], self_faces=ids), 1)
+
     def test_only_real_neighbors_form_a_turn(self):
         # Two disconnected sweeps. The first is straight, the second doubles back.
         centers = np.array([0., 1., 2., -1., -2., -1.5])

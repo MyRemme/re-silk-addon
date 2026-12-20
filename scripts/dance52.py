@@ -55,13 +55,87 @@ class Dance(Motion):
             row['knees'].append(dict(edge=np.percentile(ratio,[1,50,99]).tolist(),
                 stretch=np.percentile(vals[pick],[1,50,95,100]).tolist() if attr else None))
         row['angles']=self.info['frames'][frame-1]['angles']
+    def audit_sequence(self, mode, frames, out):
+        """Replay the captured original IK and clothing matrices through the live fitter."""
+        import hashlib, time
+        from cyrene_silk_oneclick.surface_contact import FrameFit
+        assert self.original and not self.info.get('clearance') and not self.rig.animation_data
+        self.rendering=True
+        scene=bpy.context.scene
+        if self.benchmark:
+            from cycles_gpu52 import configure
+            from cyrene_silk_oneclick.cycles_gpu52 import check_device
+            from mathutils import Vector
+            scene.render.resolution_x=scene.render.resolution_y=256
+            scene.cycles.samples=2
+            scene.cycles.use_denoising=False
+            scene.camera.location=(.32,-2.8,.72)
+            scene.camera.rotation_euler=(Vector((0,0,.56))-scene.camera.location).to_track_quat('-Z','Y').to_euler()
+            scene.camera.data.type='ORTHO'
+            scene.camera.data.ortho_scale=1.75
+            backend=configure(scene)
+        sources=(self.obj,self.body,self.rest,self.outer)
+        def state():
+            return len(bpy.data.objects),len(bpy.data.meshes),[ob.hide_render for ob in sources]
+        before=state()
+        import inspect
+        kwargs={'render_only':True} if 'render_only' in inspect.signature(FrameFit).parameters else {}
+        fit=FrameFit(*sources,**kwargs)
+        try:
+            with (out/f'{mode}-sequence.jsonl').open('x',encoding='utf8') as stream:
+                for f in frames:
+                    start=time.perf_counter()
+                    fit.release_frame()
+                    self.pose(f)
+                    assert fit.resume_frame()
+                    ready=time.perf_counter()
+                    if self.profile and f==frames[0]:
+                        import cProfile
+                        profiler=cProfile.Profile()
+                        data,report=profiler.runcall(fit.prepare,mode)
+                        profiler.dump_stats(str(out/f'{mode}.prof'))
+                    else:
+                        data,report=fit.prepare(mode)
+                    end=time.perf_counter()
+                    render_s=0.
+                    if self.benchmark:
+                        scene.render.filepath=str(out/f'{mode}-{f:03}.png')
+                        check_device(scene,backend)
+                        assert bpy.ops.render.render(write_still=True)=={'FINISHED'}
+                        render_s=time.perf_counter()-end
+                    assert state()[:2]==(before[0]+len(fit.copies),before[1]+len(fit.copies))
+                    hashes={}
+                    for key,ob in fit.copies.items():
+                        xyz=np.empty((len(ob.data.vertices),3),'f')
+                        ob.data.vertices.foreach_get('co',xyz.ravel())
+                        assert np.isfinite(xyz).all() and np.array_equal(data[key],xyz)
+                        hashes[key]=hashlib.sha256(xyz).hexdigest()
+                    row=dict(frame=f,mode=mode,pose_s=ready-start,fit_s=end-ready,render_s=render_s,
+                             matrices=hashlib.sha256(self.mat[f-1]).hexdigest(),copies=hashes,**report)
+                    print(json.dumps(row,ensure_ascii=False),file=stream,flush=True)
+                    if f%20==0 or not report['ok'] or f==1:
+                        print('SEQUENCE',mode,f,round(end-ready,4),report,flush=True)
+        finally:
+            fit.close()
+            self.rendering=False
+        assert before==state()
+        print('CLEAN SEQUENCE',mode,len(frames),self.info['vmd_sha'],flush=True)
+
     def run(self,ops,o,m,a,inspect,out):
         rows=[]
         # Fit and identify the knee/foot regions in bind space, before the VMD moves across X.
         self.capture='capture' in self.options
         if self.capture:self.options.remove('capture')
+        audit='sequence' in self.options
+        if audit:self.options.remove('sequence')
+        self.benchmark='benchmark' in self.options
+        self.profile='profile' in self.options
+        only_thong='thong' in self.options
+        only_closed='closed' in self.options
+        self.options=[v for v in self.options if v not in ('benchmark','profile','thong','closed')]
         samples=list(map(int,self.options)) or range(1,self.count+1)
         for mode,key in [('THONG','WHITE_60D'),('OFF','MATTE_FLESH')]:
+            if audit and ((only_thong and mode=='OFF') or (only_closed and mode=='THONG')):continue
             self.pose(0)
             if hasattr(self,'seam'):
                 bpy.data.objects.remove(self.seam,do_unlink=True)
@@ -78,6 +152,9 @@ class Dance(Motion):
                 attr.data.foreach_set('vector',pos.ravel())
             self.insert_x=np.array([v.co.x for v in o.data.vertices])
             self.pose(0)
+            if audit:
+                self.audit_sequence(mode,samples,out)
+                continue
             if not self.capture:inspect(mode,1)
             for f in samples:
                 self.pose(f)

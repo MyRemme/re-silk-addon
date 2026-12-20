@@ -60,9 +60,11 @@ def _probe():
 def check_device(scene, backend):
     """Fail closed if animation or a handler changes devices between frames."""
     if scene.render.engine != 'CYCLES':
+        if backend is not None:
+            raise RuntimeError('Cycles engine changed during render')
         return
     prefs = bpy.context.preferences.addons['cycles'].preferences
-    if (backend not in ('OPTIX', 'CUDA') or prefs.compute_device_type != backend
+    if (backend != 'CUDA' or prefs.compute_device_type != backend
             or scene.cycles.device != 'GPU' or not prefs.has_active_device()
             or any(d.use and d.type != backend for d in prefs.devices)):
         raise RuntimeError(f'No exclusive {backend} GPU available')
@@ -75,21 +77,19 @@ def configure(scene):
     scene.cycles.device = 'GPU'
     if hasattr(scene.cycles, 'denoising_use_gpu'):
         scene.cycles.denoising_use_gpu = True
-    failures = []
-    for backend in ('OPTIX', 'CUDA'):
-        print('GPU probe', backend, flush=True)
-        try:
-            prefs.compute_device_type = backend
-            # prefs.devices may include saved entries for disconnected GPUs.
-            live = {d.id for d in prefs.get_devices_for_type(backend) if d.type == backend}
-            for device in prefs.devices:
-                device.use = device.type == backend and device.id in live
-            check_device(scene, backend)
-            _probe()
-        except (TypeError, RuntimeError) as exc:
-            print('GPU test failed', backend, str(exc), flush=True)
-            failures.append(f'{backend}: {exc}')
-            continue
-        print('DEVICE GPU', backend, [(d.name, d.type, d.use) for d in prefs.devices], flush=True)
-        return backend
-    raise RuntimeError('No working Cycles GPU. ' + ' / '.join(failures))
+    backend = 'CUDA'
+    print('GPU probe', backend, flush=True)
+    try:
+        prefs.compute_device_type = backend
+        # Ignore saved entries for GPUs that are no longer connected.
+        live = {d.id for d in prefs.get_devices_for_type(backend) if d.type == backend}
+        for device in prefs.devices:
+            device.use = device.type == backend and device.id in live
+        check_device(scene, backend)
+        _probe()
+        check_device(scene, backend)
+    except (TypeError, RuntimeError) as exc:
+        print('GPU test failed', backend, str(exc), flush=True)
+        raise RuntimeError(f'No working Cycles GPU. CUDA: {exc}') from exc
+    print('DEVICE GPU', backend, [(d.name, d.type, d.use) for d in prefs.devices], flush=True)
+    return backend

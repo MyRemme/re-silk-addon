@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from heapq import heappop, heappush
 
 import bpy
+from . import tear_geometry
 import bmesh
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
@@ -34,7 +35,7 @@ _CUFF_CUT_MARGIN = 0.025
 _GLARE_NODE = "RE_Silk_Sparkle_Glare"
 METRIC_UV_VERSION = 2
 METRIC_UV_VERSION_KEY = "re_silk_metric_uv_version"
-FISHNET_UV_VERSION = 1
+FISHNET_UV_VERSION = 2
 FISHNET_UV_VERSION_KEY = "re_silk_fishnet_uv_version"
 TOE_COORD_VERSION = foot_cutout.TOE_COORD_VERSION
 TOE_COORD_VERSION_KEY = foot_cutout.TOE_COORD_VERSION_KEY
@@ -362,7 +363,7 @@ def _nail_materials(mesh):
 
 
 def _nearby_nails(target, source=None):
-    """Yield nail meshes and optional material filters, using the target's rest coordinates."""
+    """Yield nails and fitted toe inserts that close sockets in the skin."""
     inverse = target.matrix_world.inverted_safe()
     bottom = min(v.co.z for v in target.data.vertices)
     foot = [v.co for v in target.data.vertices if v.co.z <= bottom + 0.16]
@@ -380,6 +381,33 @@ def _nearby_nails(target, source=None):
 
     def overlaps(point):
         return xmin <= point.x <= xmax and ymin <= point.y <= ymax and zmin <= point.z <= zmax
+
+    sockets = None
+
+    def fitted_insert(obj):
+        # Some models replace a narrow strip of toe skin with a separate
+        # ring. Require coincident boundary vertices, not just proximity.
+        nonlocal sockets
+        if sockets is None:
+            bm = bmesh.new()
+            try:
+                bm.from_mesh(target.data)
+                rim = [v.co.copy() for v in bm.verts if v.is_boundary and v.co.z < bottom + .055]
+            finally:
+                bm.free()
+            sockets = KDTree(max(1, len(rim)))
+            for index, point in enumerate(rim):
+                sockets.insert(point, index)
+            sockets.balance()
+        transform = inverse @ obj.matrix_world
+        matches = set()
+        for vertex in obj.data.vertices:
+            p = transform @ vertex.co
+            if p.z < bottom + .055 and overlaps(p):
+                matches.update(i for _, i, _ in sockets.find_range(p, .00005))
+                if len(matches) >= 6:
+                    return True
+        return False
 
     for obj in bpy.data.objects:
         if obj in (target, source) or obj.type != 'MESH' or not obj.data.vertices:
@@ -402,6 +430,11 @@ def _nearby_nails(target, source=None):
         name = obj.name.lower()
         named = any(key in name for key in ('nail', '趾甲', '指甲', '爪'))
         explicit = named or bool(materials)
+        if (not explicit and rig is not None and obj_rig == rig
+                and any(key in name for key in ('metal', 'ring', '趾环', '趾戒', '金属'))
+                and fitted_insert(obj)):
+            yield obj, None
+            continue
         if not explicit and (
             (rig is not None and obj_rig != rig) or len(obj.data.vertices) >= 1200
             or any(key in name for key in accessory_keys)
@@ -511,9 +544,10 @@ def _self_intersection_count(tree, triangles):
     return sum(a < b and not any(i in triangles[b] for i in triangles[a]) for a, b in tree.overlap(tree))
 
 
-def _clearance_changes(coords, faces, mutable, obstacle, directions, clearance, verify=False, outward=None, clearance_at=None):
+def _clearance_changes(coords, faces, mutable, obstacle, directions, clearance, verify=False, outward=None, clearance_at=None, tree=None):
     """Keep the maximum deficit per triangle, then solve its outward displacement."""
-    tree = BVHTree.FromPolygons(coords, faces, all_triangles=True)
+    if tree is None:
+        tree = BVHTree.FromPolygons(coords, faces, all_triangles=True)
     obstacle_points, obstacle_faces, samples, obstacle_tree = obstacle
     deficits = {}
     violations = 0
@@ -1125,7 +1159,25 @@ def _section_edges(obstacle, region):
     axes = (region.fwd, region.side, region.up)
     coords = [tuple((p - region.heel).dot(axis) for axis in axes) for p in points]
     edges = {tuple(sorted((a, b))) for face in faces for a, b in zip(face, face[1:] + face[:1])}
-    return [tuple(sorted((coords[a], coords[b]))) for a, b in edges]
+    sections = [tuple(sorted((coords[a], coords[b]))) for a, b in edges]
+    # A tensioned sock bridges the tips diagonally. Independent transverse
+    # slices jump inward as soon as a shorter toe disappears from the slice.
+    # Restrict the supporting chords to the cap, never the heel or instep.
+    # Bridge across the toe tips only. Chords originating at the instep
+    # tent the fabric above the nails, especially on high-arched feet.
+    start = max(region.cut, max((p[0] for p in coords), default=region.cut) - .026)
+    tips = [p for p in coords if p[0] >= start]
+    if len(tips) >= 12:
+        hull = bmesh.new()
+        try:
+            verts = [hull.verts.new(p) for p in tips]
+            result = bmesh.ops.convex_hull(hull, input=verts, use_existing_faces=False)
+            for edge in result["geom"]:
+                if isinstance(edge, bmesh.types.BMEdge):
+                    sections.append(tuple(sorted(tuple(v.co) for v in edge.verts)))
+        finally:
+            hull.free()
+    return sections
 
 
 def _section_hull(edges, t):
@@ -2359,6 +2411,21 @@ def _fishnet_leg_charts(bm):
             if span > 1e-6 and len(parts) == 2:
                 legs = sorted(parts, key=lambda part: sum(v.co.x for v in part) / len(part))
                 break
+        # A missing strip below one thigh can leave only the other shin
+        # connected to the pelvis. Look for paired cross-sections above the
+        # break, requiring an open lower ring on each side of the midline.
+        if legs is None and span > 1e-6 and len(islands) > 1:
+            for fraction in (0.68, 0.72, 0.76, 0.80):
+                level = bottom + fraction * span
+                lower = [v for v in island if v.co.z <= level]
+                parts = [part for part in _connected_components(lower, _vertex_neighbors)
+                         if len(part) >= 16 and sum(v.is_boundary for v in part) >= 8
+                         and max(v.co.z for v in part) - min(v.co.z for v in part) > 0.05 * span]
+                if len(parts) == 2:
+                    left, right = sorted(parts, key=lambda part: sum(v.co.x for v in part) / len(part))
+                    if max(v.co.x for v in left) < mid_x < min(v.co.x for v in right):
+                        legs = left, right
+                        break
         if legs is None:
             yield faces, -1.0 if center > mid_x else 1.0
             continue
@@ -2823,6 +2890,7 @@ def set_cuff_height_on_object(obj, cuff_top):
 
 
 def assign_material_to_object(obj, mat):
+    tear_geometry.clear(obj)
     obj.data.materials.clear()
     obj.data.materials.append(mat)
     obj.active_material_index = 0
@@ -2972,12 +3040,12 @@ def _matching_body(context, target):
     return min(matches)[3] if matches else None
 
 
-def _snapshot_foot_sources(context, target, source, nails, *, materialized=False):
+def _snapshot_foot_sources(context, target, source, nails, *, materialized=False, source_slots=None):
     """Capture the current pose before cutting or modifying the original stocking geometry."""
     inverse = target.matrix_world.inverted_safe()
     depsgraph = context.evaluated_depsgraph_get()
     snapshots = []
-    items = [(source or target, None)] + nails
+    items = [(source or target, source_slots)] + nails
     if source is not None:
         materials = _nail_materials(target.data)
         if materials:
@@ -3103,7 +3171,10 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
                                for a, b in (edge.vertices for edge in deformed.edges))):
                     print('RE 丝袜: skipped evaluated foot writeback without unique base vertex correspondence')
                     return
-            coords, faces, _ = _mesh_surface(deformed, evaluated.matrix_world)
+            world = evaluated.matrix_world
+            coords = [world @ v.co for v in deformed.vertices]
+            reverse = world.to_3x3().determinant() < 0.
+            faces = [tuple(reversed(t.vertices)) if reverse else tuple(t.vertices) for t in deformed.loop_triangles]
             normal_transform = evaluated.matrix_world.to_3x3().inverted_safe().transposed()
             outward = [(normal_transform @ v.normal).normalized() for v in deformed.vertices]
             correction = {}
@@ -3118,7 +3189,7 @@ def _fit_evaluated_feet(context, target, regions, snapshots):
                     mutable = {i: max(0.65, region.vertices[j]) for i, j in enumerate(indices) if j in region.vertices}
                     clearance = fit_clearance
                 changes, violations = _clearance_changes(
-                    coords, faces, mutable, obstacle, directions, clearance, outward=outward, verify=True,
+                    coords, faces, mutable, obstacle, directions, clearance, outward=outward, verify=True, tree=surface,
                 )
                 quality.append((violations, len(surface.overlap(obstacle[3])) if obstacle[3] else 0))
                 if fit_cage:
@@ -3207,7 +3278,37 @@ def _bake_stocking_shape_keys(target):
     target.data.update()
 
 
-def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, engine_key, source_obj=None):
+def _fit_signature(mesh, settings):
+    return repr((len(mesh.vertices), len(mesh.edges), len(mesh.polygons), settings.auto_weld_seams,
+                 settings.mitten_toe_wrap, settings.clear_split_normals, settings.auto_pose_refit,
+                 METRIC_UV_VERSION, FISHNET_UV_VERSION, TOE_COORD_VERSION))
+
+
+def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, engine_key,
+                              source_obj=None, *, source_slots=None):
+    tear_geometry.clear(target)
+    # Reapplying a material on the already fitted cage should not weld seams,
+    # cap toes, unwrap UVs and fit against the body a second time.
+    mesh = target.data
+    drive = get_drive_modifier(target)
+    if (source_obj is None and drive and get_pre_modifier(target)
+            and mesh.get('re_silk_fit_signature') == _fit_signature(mesh, settings)
+            and mesh.get(METRIC_UV_VERSION_KEY) == METRIC_UV_VERSION and materials.UV_MAP in mesh.uv_layers
+            and mesh.get(FISHNET_UV_VERSION_KEY) == FISHNET_UV_VERSION and materials.FISHNET_UV_MAP in mesh.uv_layers
+            and mesh.get(TOE_COORD_VERSION_KEY) == TOE_COORD_VERSION):
+        previous = get_stocking_shader_group_node(target)
+        top = previous.inputs.get(materials.CUFF_TOP) if previous else None
+        assign_material_to_object(target, mat)
+        if top is not None:
+            set_cuff_height_on_object(target, top.default_value)
+        else:
+            sync_cuff_cut_to_material(target, drive, mat)
+        sync_cutout(target, settings)
+        sync_object_spacing_for_preset(target, settings.preset)
+        sync_object_shadow_visibility(target, settings.preset, engine_key)
+        ensure_cycles_bounces(context.scene, engine_key)
+        tear_geometry.sync_from_material(target)
+        return False, 0, 0, 0, False
     toe_web.restore(target)
     regions = []
     source_obj = source_obj or _pose_refit_source(context, target)
@@ -3216,7 +3317,7 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
     obstacles = []
     if settings.mitten_toe_wrap and not prefix and (source_obj is not None or _has_deformation(target)
                                                    or any(_has_deformation(obj) for obj, _ in nail_sources)):
-        obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources)
+        obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources, source_slots=source_slots)
     if settings.auto_weld_seams or settings.mitten_toe_wrap:
         if target.data.users > 1:
             target.data = target.data.copy()
@@ -3224,7 +3325,8 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
             _bake_stocking_shape_keys(target)
     if prefix:
         _materialize_modeling_prefix(context, target, prefix)
-        obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources, materialized=True)
+        obstacles = _snapshot_foot_sources(context, target, source_obj, nail_sources,
+                                           materialized=True, source_slots=source_slots)
     welded = 0
     if settings.auto_weld_seams:
         welded = weld_stocking_seams(target.data)
@@ -3265,6 +3367,8 @@ def _apply_pipeline_to_object(context, target, gn_pre, gn_drive, mat, settings, 
         fit_copied_feet(context, target, source_obj)
     ensure_toe_coord_attribute(target, regions=regions, force=topology_changed)
 
+    target.data['re_silk_fit_signature'] = _fit_signature(target.data, settings)
+    tear_geometry.sync_from_material(target)
     sync_object_shadow_visibility(target, settings.preset, engine_key)
     ensure_cycles_bounces(context.scene, engine_key)
     return uv_added, welded, wrapped_feet, filled_holes, has_waist
@@ -3370,8 +3474,32 @@ class CyreneSilkSettings(PropertyGroup):
     auto_material_preview: BoolProperty(
         name="自动切到材质预览",
         description="若当前视口处于实体着色模式，自动切换为材质预览以显示半透明效果",
+        default=False,
+    )
+    solid_on_open: BoolProperty(
+        name="打开丝袜工程时使用实体视图",
+        description="有 RE 丝袜材质时，将已保存的材质预览和渲染视图切回实体，避免打开时编译",
         default=True,
     )
+
+
+class CYRENE_SILK_OT_upgrade(Operator):
+    bl_idname = "cyrene_silk.upgrade_material"
+    bl_label = "升级当前丝袜材质"
+    bl_description = "仅更新当前材质及共用它的物体，替换旧的插件着色器组。手改节点请先备份"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return bool(obj and obj.type == 'MESH' and obj.active_material and not obj.active_material.library
+                    and materials.uses_metric_uv(materials.get_preset_id_from_material(obj.active_material)))
+
+    def execute(self, context):
+        if not _upgrade_loaded_materials((context.active_object.active_material,)):
+            self.report({'WARNING'}, "当前材质未替换，请检查版本或自定义连线")
+            return {'CANCELLED'}
+        return {'FINISHED'}
 
 
 class CYRENE_SILK_OT_apply(Operator):
@@ -3406,17 +3534,21 @@ class CYRENE_SILK_OT_apply(Operator):
 
         targets = []
         sources = {}
+        source_slots = None
         if mode == "EDIT_MESH":
             src_obj = context.active_object
             if src_obj is None or src_obj.type != "MESH":
                 self.report({"WARNING"}, "请先选中一个网格模型")
                 return {"CANCELLED"}
             bm = bmesh.from_edit_mesh(src_obj.data)
-            sel_faces = sum(1 for f in bm.faces if f.select)
-            if sel_faces == 0:
+            source_slots = {face.material_index for face in bm.faces if face.select}
+            if not source_slots:
                 self.report({"WARNING"}, "编辑模式下请先选中腿+脚网格面，或按 Tab 切回物体模式选中模型再点一键套用")
                 return {"CANCELLED"}
 
+            # In joined MMD meshes the original shoes and socks can share the
+            # skin object. Fit only against the chosen skin slots and nails.
+            source_slots.update(_nail_materials(src_obj.data))
             before_objs = set(bpy.data.objects)
             bpy.ops.mesh.duplicate()
             bpy.ops.mesh.separate(type="SELECTED")
@@ -3474,7 +3606,8 @@ class CYRENE_SILK_OT_apply(Operator):
         uv_count = 0
         for target in targets:
             uv_added, welded, wrapped_feet, filled_holes, _ = _apply_pipeline_to_object(
-                context, target, gn_pre, gn_drive, mat, settings, engine_key, sources.get(target)
+                context, target, gn_pre, gn_drive, mat, settings, engine_key, sources.get(target),
+                source_slots=source_slots,
             )
             if uv_added:
                 uv_count += 1
@@ -3505,6 +3638,70 @@ class CYRENE_SILK_OT_apply(Operator):
         return {"FINISHED"}
 
 
+class CYRENE_SILK_OT_rebuild_shell(Operator):
+    bl_idname = "cyrene_silk.rebuild_shell"
+    bl_label = "从原素体重建袜体"
+    bl_description = "从独立皮肤网格重做连指包裹，复制当前材质。隐藏并保留旧袜体及其手绘遮罩、局部编辑"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return (context.mode == "OBJECT" and obj and obj.type == "MESH"
+                and bool(obj.get("re_silk_source_body")) and get_drive_modifier(obj) is not None)
+
+    def execute(self, context):
+        old = context.active_object
+        source = _pose_refit_source(context, old)
+        settings = context.scene.cyrene_silk
+        if source is None or source == old or source.name not in context.view_layer.objects:
+            self.report({"ERROR"}, "未找到关联素体，旧袜体已保留")
+            return {"CANCELLED"}
+        if len(source.data.materials) > 1:
+            self.report({"WARNING"}, "合并模型请在原素体编辑模式选中皮肤面后重新分离，避免把鞋和衣物一起套入")
+            return {"CANCELLED"}
+        preset, engine = materials.identify_material(old.active_material)
+        if not preset or not settings.mitten_toe_wrap:
+            self.report({"WARNING"}, "请选择丝袜预设并开启连指包裹脚趾")
+            return {"CANCELLED"}
+        gn_pre, gn_drive = ensure_node_groups()
+        new = source.copy()
+        new.data = source.data.copy()
+        new.name = _unique_stocking_name(source.name)
+        _link_same_collections(old, new, context)
+        new.hide_viewport = new.hide_render = False
+        new.hide_set(False)
+        mat = old.active_material.copy()
+        try:
+            context.view_layer.update()
+            result = _apply_pipeline_to_object(context, new, gn_pre, gn_drive, mat, settings, engine, source)
+            if not result[2]:
+                raise ValueError("未识别到可包裹的分趾网格")
+            prev = get_stocking_shader_group_node(old)
+            if prev and materials.CUFF_TOP in prev.inputs:
+                set_cuff_height_on_object(new, prev.inputs[materials.CUFF_TOP].default_value)
+            sync_object_spacing_for_preset(new, preset)
+            sync_object_shadow_visibility(new, preset, engine)
+            sync_cutout(new, settings)
+        except Exception as exc:
+            mesh = new.data
+            bpy.data.objects.remove(new, do_unlink=True)
+            if not mesh.users:
+                bpy.data.meshes.remove(mesh)
+            if not mat.users:
+                bpy.data.materials.remove(mat)
+            self.report({"ERROR"}, f"重建失败，保留旧袜体。{exc}")
+            return {"CANCELLED"}
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        old.hide_set(True)
+        old.hide_render = True
+        new.select_set(True)
+        context.view_layer.objects.active = new
+        self.report({"INFO"}, f"已重建 {result[2]} 只袜尖，旧袜体已隐藏。手绘遮罩和局部编辑保留在旧物体上")
+        return {"FINISHED"}
+
+
 class CYRENE_SILK_OT_switch_preset(Operator):
     bl_idname = "cyrene_silk.switch_preset"
     bl_label = "切换丝袜预设"
@@ -3525,6 +3722,7 @@ class CYRENE_SILK_OT_switch_preset(Operator):
         engine_key = resolve_engine(context.scene, settings.engine_mode)
         obj = context.active_object
         try:
+            tear_geometry.clear(obj)
             if materials.uses_metric_uv(self.preset) or materials.UV_MAP not in obj.data.uv_layers:
                 ensure_metric_stocking_uv(context, obj)
             if self.preset == "FISHNET" or materials.FISHNET_UV_MAP not in obj.data.uv_layers:
@@ -3548,6 +3746,7 @@ class CYRENE_SILK_OT_switch_preset(Operator):
             sync_cuff_cut_to_material(obj, get_drive_modifier(obj), mat)
         sync_object_shadow_visibility(obj, self.preset, engine_key)
         sync_object_spacing_for_preset(obj, self.preset)
+        tear_geometry.sync_from_material(obj)
         ensure_cycles_bounces(context.scene, engine_key)
         self.report({"INFO"}, f"已切换材质为：{mat.name}")
         return {"FINISHED"}
@@ -3577,6 +3776,7 @@ class CYRENE_SILK_OT_set_length(Operator):
         obj = context.active_object
         cuff_h, _ = compute_smart_cuff_height(obj.data, self.length_mode)
         set_cuff_height_on_object(obj, cuff_h)
+        tear_geometry.sync_from_material(obj)
         self.report({"INFO"}, f"已切换袜长（{self.length_mode}）：高度 {cuff_h:.3f}")
         return {"FINISHED"}
 
@@ -3623,6 +3823,7 @@ class CYRENE_SILK_OT_sync_engine(Operator):
             sync_cuff_cut_to_material(obj, get_drive_modifier(obj), mat)
         sync_object_shadow_visibility(obj, preset, engine_key)
         sync_object_spacing_for_preset(obj, preset)
+        tear_geometry.sync_from_material(obj)
         ensure_cycles_bounces(context.scene, engine_key)
         self.report({"INFO"}, f"已同步为 {engine_key} 材质：{mat.name}")
         return {"FINISHED"}
@@ -3724,8 +3925,14 @@ class CYRENE_SILK_OT_apply_wet_preset(Operator):
         return node is not None and obj.active_material.library is None and materials.WET_STRENGTH in node.inputs
 
     def execute(self, context):
-        node = get_stocking_shader_group_node(context.active_object)
+        obj = context.active_object
+        node = get_stocking_shader_group_node(obj)
         _, params = materials.WET_SCENE_PRESETS[self.preset]
+        # Reset only the values managed by wet presets. Keep the paint weight
+        # and all unrelated material controls as authored.
+        defaults = materials.get_factory_defaults(*materials.identify_material(obj.active_material))
+        managed = {name for _, values in materials.WET_SCENE_PRESETS.values() for name in values}
+        params = {name: params.get(name, defaults[name]) for name in managed if name in defaults}
         for name, value in params.items():
             socket = node.inputs.get(name)
             if socket is not None:
@@ -3759,7 +3966,8 @@ class CYRENE_SILK_OT_apply_tear_preset(Operator):
 
     preset: EnumProperty(
         name="战损预设",
-        items=[(key, label, "") for key, (label, _) in materials.TEAR_SCENE_PRESETS.items()],
+        items=[(key, label, "") for key, (label, _) in materials.TEAR_SCENE_PRESETS.items()] + [
+            ("REFRESH", "更新几何切口", "按当前滑块值应用破口和毛丝")],
         default="LADDER",
     )
 
@@ -3770,12 +3978,14 @@ class CYRENE_SILK_OT_apply_tear_preset(Operator):
         return node is not None and obj.active_material.library is None and materials.TEAR_STRENGTH in node.inputs
 
     def execute(self, context):
-        node = get_stocking_shader_group_node(context.active_object)
-        _, params = materials.TEAR_SCENE_PRESETS[self.preset]
+        obj = context.active_object
+        node = get_stocking_shader_group_node(obj)
+        params = {} if self.preset == 'REFRESH' else materials.TEAR_SCENE_PRESETS[self.preset][1]
         for name, value in params.items():
             socket = node.inputs.get(name)
             if socket is not None:
                 socket.default_value = value
+        tear_geometry.sync_from_material(obj)
         return {"FINISHED"}
 
 
@@ -3809,8 +4019,10 @@ class CYRENE_SILK_OT_set_open_toe_preset(Operator):
             "THONG": (0.50, 1.0),
         }[self.mode]
         try:
+            tear_geometry.clear(obj)
             prepare_cutout(obj, opening, int(style), settings)
         except (ValueError, RuntimeError) as exc:
+            tear_geometry.sync_from_material(obj)
             self.report({"WARNING"}, str(exc))
             return {"CANCELLED"}
         # Do not change other stockings sharing a preset material.
@@ -3827,6 +4039,7 @@ class CYRENE_SILK_OT_set_open_toe_preset(Operator):
         foot_cutout.sync_piping_modifier(
             obj, enabled=settings.open_toe_piping, style=int(style), opening=opening,
         )
+        tear_geometry.sync_from_material(obj)
         return {"FINISHED"}
 
 
@@ -3988,6 +4201,7 @@ class CYRENE_SILK_OT_make_unique_mat(Operator):
             new_mat["re_silk_preset"] = preset_id
             new_mat["re_silk_engine"] = engine_key
         assign_material_to_object(obj, new_mat)
+        tear_geometry.sync_from_material(obj)
         self.report({"INFO"}, f"已独立材质：{new_mat.name}")
         return {"FINISHED"}
 
@@ -4024,6 +4238,7 @@ class CYRENE_SILK_OT_remove(Operator):
 
     def execute(self, context):
         obj = context.active_object
+        tear_geometry.clear(obj)
         toe_web.restore(obj)
         if obj.get(mmd_fit.TAG):
             mmd_fit.clear(obj[mmd_fit.TAG])
@@ -4093,6 +4308,7 @@ class CYRENE_SILK_PT_main(Panel):
         opts.prop(settings, "auto_pose_refit")
         opts.prop(settings, "clear_split_normals")
         opts.prop(settings, "auto_material_preview")
+        opts.prop(settings, "solid_on_open")
 
         if context.mode == "EDIT_MESH":
             btn_row = box.row()
@@ -4121,6 +4337,8 @@ class CYRENE_SILK_PT_main(Panel):
             return
 
         drive_mod = get_drive_modifier(obj)
+        if drive_mod and obj.get("re_silk_source_body") and context.mode == "OBJECT":
+            box.operator("cyrene_silk.rebuild_shell", icon="FILE_REFRESH")
         gnode = get_stocking_shader_group_node(obj)
         cur_preset = materials.get_preset_id_from_material(obj.active_material)
 
@@ -4159,6 +4377,8 @@ class CYRENE_SILK_PT_main(Panel):
             row2.operator("cyrene_silk.sync_engine", text="同步渲染器版本", icon="SCENE")
             row2.operator("cyrene_silk.make_unique_mat", text="独立化材质", icon="DUPLICATE")
 
+            if gnode is not None and gnode.node_tree.get("re_silk_builder_ver") != materials.BUILDER_VERSION:
+                sw_box.operator("cyrene_silk.upgrade_material", icon="FILE_REFRESH")
             if gnode is not None:
                 mat_box = layout.box()
                 mask_channels = {"wet": "WET", "tear": "TEAR"}
@@ -4232,9 +4452,10 @@ class CYRENE_SILK_PT_main(Panel):
                         for key, (preset_label, _) in materials.WET_SCENE_PRESETS.items():
                             presets.operator("cyrene_silk.apply_wet_preset", text=preset_label).preset = key
                     elif group_id == "tear":
-                        tpresets = mat_box.row(align=True)
+                        tpresets = mat_box.grid_flow(columns=2, even_columns=True, align=True)
                         for key, (preset_label, _) in materials.TEAR_SCENE_PRESETS.items():
                             tpresets.operator("cyrene_silk.apply_tear_preset", text=preset_label).preset = key
+                        mat_box.operator("cyrene_silk.apply_tear_preset", text="更新几何切口", icon='FILE_REFRESH').preset = 'REFRESH'
                     if channel is not None:
                         self._draw_mask_tools(mat_box, context, channel, painting)
 
@@ -4299,7 +4520,9 @@ class CYRENE_SILK_PT_main(Panel):
 
 CLASSES = (
     CyreneSilkSettings,
+    CYRENE_SILK_OT_upgrade,
     CYRENE_SILK_OT_apply,
+    CYRENE_SILK_OT_rebuild_shell,
     CYRENE_SILK_OT_switch_preset,
     CYRENE_SILK_OT_set_length,
     CYRENE_SILK_OT_sync_engine,
@@ -4326,14 +4549,31 @@ CLASSES = (
 
 
 @persistent
-def _upgrade_loaded_materials(_):
+def _safe_open(_):
+    scene = bpy.context.scene
+    if not scene or not scene.cyrene_silk.solid_on_open:
+        return
+    if not any(materials.get_preset_id_from_material(m) for m in bpy.data.materials):
+        return
+    for screen in bpy.data.screens:
+        if screen.library:
+            continue
+        for area in screen.areas:
+            for space in area.spaces:
+                if space.type == 'VIEW_3D' and space.shading.type in {'MATERIAL', 'RENDERED'}:
+                    space.shading.type = 'SOLID'
+
+
+def _upgrade_loaded_materials(targets):
     upgraded = set()
-    for mat in bpy.data.materials:
+    for mat in targets:
         try:
             if materials.upgrade_material_shader(mat):
                 upgraded.add(mat)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             print(f"RE 丝袜：无法升级材质 {mat.name}：{exc}")
+    if not upgraded:
+        return False
     # Piping and shader schemas evolve independently. A saved 2.9.0 shader
     # can still drive the old, unconstrained sweep.
     for obj in bpy.data.objects:
@@ -4342,15 +4582,16 @@ def _upgrade_loaded_materials(_):
         pipe = foot_cutout.get_piping_modifier(obj)
         old_pipe = (pipe and pipe.node_group and pipe.node_group.get("re_silk_pipe_ver")
                     and pipe.node_group.get("re_silk_pipe_ver") != foot_cutout.PIPING_GN_VERSION)
-        if not upgraded and not old_pipe:
-            continue
         presets = {materials.get_preset_id_from_material(slot.material)
                    for slot in obj.material_slots if slot.material in upgraded}
+        if not presets:
+            continue
         try:
             layers = obj.data.uv_layers
             if presets and materials.UV_MAP not in layers:
                 ensure_metric_stocking_uv(bpy.context, obj)
-            if presets and materials.FISHNET_UV_MAP not in layers:
+            if presets and (materials.FISHNET_UV_MAP not in layers
+                            or obj.data.get(FISHNET_UV_VERSION_KEY) == 1):
                 ensure_fishnet_stocking_uv(bpy.context, obj)
             if presets:
                 ensure_toe_coord_attribute(obj)
@@ -4360,10 +4601,29 @@ def _upgrade_loaded_materials(_):
                 sync_cutout(obj, bpy.context.scene.cyrene_silk)
         except (RuntimeError, TypeError, ValueError) as exc:
             print(f"RE 丝袜：无法补全物体 {obj.name} 的丝袜坐标：{exc}")
+    return True
 
 
 def _upgrade_open_file():
-    _upgrade_loaded_materials(None)
+    """Explicit batch migration for offline test tools only."""
+    _upgrade_loaded_materials(list(bpy.data.materials))
+    materials._purge_orphan_shader_groups()
+
+
+@persistent
+def _sync_tear_geometry(scene, depsgraph=None):
+    # Also pick up animation that starts at zero density or strength.
+    for obj in scene.objects:
+        if obj.type != "MESH" or obj.mode != 'OBJECT' or obj.library:
+            continue
+        if not obj.get(tear_geometry.BASE_KEY):
+            mat = obj.active_material
+            if not (mat and mat.node_tree and mat.node_tree.animation_data and get_drive_modifier(obj)):
+                continue
+        try:
+            tear_geometry.sync_from_material(obj, depsgraph)
+        except Exception as exc:
+            print("RE tear geometry update failed", obj.name, exc)
 
 
 def register():
@@ -4371,15 +4631,15 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.cyrene_silk = PointerProperty(type=CyreneSilkSettings)
-    bpy.app.handlers.load_post.append(_upgrade_loaded_materials)
-    bpy.app.timers.register(_upgrade_open_file, first_interval=0.0)
+    bpy.app.handlers.load_post.append(_safe_open)
+    bpy.app.handlers.frame_change_post.append(_sync_tear_geometry)
 
 
 def unregister():
-    if bpy.app.timers.is_registered(_upgrade_open_file):
-        bpy.app.timers.unregister(_upgrade_open_file)
-    if _upgrade_loaded_materials in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(_upgrade_loaded_materials)
+    if _safe_open in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_safe_open)
+    if _sync_tear_geometry in bpy.app.handlers.frame_change_post:
+        bpy.app.handlers.frame_change_post.remove(_sync_tear_geometry)
     if hasattr(bpy.types.Scene, "cyrene_silk"):
         del bpy.types.Scene.cyrene_silk
     for cls in reversed(CLASSES):

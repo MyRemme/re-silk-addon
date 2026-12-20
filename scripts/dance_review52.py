@@ -70,7 +70,7 @@ def check(i,folder):
         k=j%N+1
         assert k==s['frame']==r['frame'] and s['model_id']==i
         assert s['package']==expect and s['source_sha256']==meta['sha256'] and s['vmd']==meta['vmd_sha']
-        assert s['version']==[5,2,2] and s['engine']=='CYCLES' and s['device'] in ('CUDA','OPTIX') and s['heels_hidden']
+        assert s['version']==[5,2,2] and s['engine']=='CYCLES' and s['device']=='CUDA' and s['heels_hidden']
         assert s['preset']==('WHITE_60D' if j<N else 'MATTE_FLESH') and s['toe']==r['mode']==('THONG' if j<N else 'OFF')
         assert s['file']==('velvet' if j<N else 'matte')+('_%03d.png'%k)
         assert s['denier']==(60 if j<N else 18),s['denier']

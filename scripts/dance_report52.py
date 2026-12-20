@@ -33,7 +33,7 @@ def generate(package,versions):
         '测试对象为测试模型目录中的五个 PMX。每组使用同一段本地《大长腿小蛮腰》VMD，完整 0–226 帧，30 fps。未导入音频。',
         '第 1–227 帧对应原动作第 0–226 帧。用副本在第 3 到 21 帧对左足 IK 做平滑避让，最大沿模型前方 235 mm，未改原 VMD。这个处理属于测试动作适配，插件不会自动重写舞蹈。原动作高抬腿时两腿相穿，不能用本轮结果保证未调整的动作也通过。',
         'Blender 5.2.2 和 MMD Tools 计算双腿、双足尖 IK 及 PMX 全套刚体、关节，预热 20 帧，每帧 6 子步、15 次迭代。按原网格权重重放骨骼矩阵，在线性蒙皮下检查和渲染下肢。未覆盖面部表情、布料纤维模拟或所有其他动作。',
-        'Cycles 优先试渲 OptiX，失败后使用 CUDA。PNG 为每侧 504×560，成片为 1080×772，H.264 NVENC，逐帧核对两侧画面与源 PNG。全程隐藏高跟鞋与独立鞋饰。脚型和腿部贴图自带的绑带痕迹保留。',
+        'Cycles 仅启用 CUDA GPU。PNG 为每侧 504×560，成片为 1080×772，H.264 NVENC，逐帧核对两侧画面与源 PNG。全程隐藏高跟鞋与独立鞋饰。脚型和腿部贴图自带的绑带痕迹保留。',
         '',
         '左侧为天鹅绒白丝 60D 和人字夹趾锁边，右侧为哑光肉丝 18D 闭趾。脚型完整时，夹趾以第二、第三趾之间为目标。分趾套环已删除。',
         '膝部应变取静止膝点周围 119 mm 内的 knee_stretch 属性第 95 百分位。曲线颜色表示角色的左膝和右膝。CSV 另列膝部边长与静止长度之比，用于发现过度拉长和折叠。应变是材质透肤驱动值，没有测量机械拉力。',
@@ -52,7 +52,7 @@ def generate(package,versions):
         movie=F/f'Model{i+1}.mp4'
         assert f'DECODED {i} 454 ' in (R/f'encode{i}.log').read_text('utf8') and sha(movie) in (R/f'encode{i}.log').read_text('utf8')
         files[movie.name]=sha(movie)
-        assert all(s['heels_hidden'] and s['device'] in ('OPTIX','CUDA') for s in source)
+        assert all(s['heels_hidden'] and s['device']=='CUDA' for s in source)
         report.append(name+' 使用的渲染后端为 '+'、'.join(sorted({s['device'] for s in source})))
         angles=max(max(f['angles']) for f in meta['frames'])
         err=max(max(f['ik_mm']) for f in meta['frames'])

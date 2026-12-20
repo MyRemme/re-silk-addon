@@ -115,7 +115,7 @@ def package_studio(pkg,batches):
         'RE Silk 2.4.1 候选版　|　三点灯光与原始舞蹈逐帧校对', '',
         '先打开 index.html。左侧为天鹅绒白丝 60D 人字夹趾，右侧为哑光肉丝 18D 闭趾。每段 227 帧，30 fps，无音轨。',
         '灯光取自 test_scene 的 Key_Light、Fill_Light、Rim_Light 和 StudioWorld，功率分别为 58、18、46 W。省略 Side_Rim，关闭地面，使用 AgX Punchy 和 −0.1 EV。',
-        'Blender 5.2.2 Cycles 每侧渲染 504 × 560，4 采样并降噪。先试渲 OptiX，实际使用 '+'、'.join(devices)+'，CPU 渲染设备关闭。合成后按帧解码并与两侧原图比对。',
+        'Blender 5.2.2 Cycles 每侧渲染 504 × 560，4 采样并降噪。直接试渲 CUDA，实际使用 '+'、'.join(devices)+'，CPU 渲染设备关闭。合成后按帧解码并与两侧原图比对。',
         '5 份 PMX 采用同一份《大长腿小蛮腰》原始 VMD 第 0 至 226 帧。运行 IK 和刚体物理后回放骨骼矩阵。保留动作，插件修正求值后的表面。隐藏鞋饰并保留碰撞检测。新版合并和身体共用足型。',
         '用 MMD Tools 读取 PMX 默认材质，只有测试丝袜使用插件材质。materials.csv 列出导入的材质槽和底图，含未显示的可选项。保留原服装与配饰，未叠加可选袜层。守岸人原图绘有鞋带。心二阶段的耳饰缺少 Tail_EX.png，位于取景之外。',
         '',*statistics,'',

@@ -492,10 +492,20 @@ def _extract_mesh_group(group, ctx, ref_inv, need_rest=False):
         if n_t:
             mesh.loop_triangles.foreach_get('vertices', t.ravel())
             t += v_offset
+        # Blender's per-triangle material accessor resolves the owning face
+        # repeatedly. Read the face layer once, including n-gons and quads.
         mid = np.empty(n_t, 'i')
-        if n_t:
-            mesh.loop_triangles.foreach_get('material_index', mid)
+        if n_t and len(mesh.materials) > 1:
+            materials = np.empty(len(mesh.polygons), 'i')
+            mesh.polygons.foreach_get('material_index', materials)
+            if n_t == len(materials):
+                mid = materials
+            else:
+                mesh.loop_triangles.foreach_get('polygon_index', mid)
+                mid = materials[mid]
             mid += m_offset
+        else:
+            mid.fill(m_offset)
         names = [m.name if m else '' for m in mesh.materials] or ['']
         verts_list.append(v)
         tris_list.append(t)
@@ -569,7 +579,7 @@ def extract(mode, o, body, rest=None, outer=None, opening=0.48, *, transforms=No
 
 class FrameFit:
     """Evaluated mesh copies for a render or a still. The armature and action are read-only."""
-    def __init__(self, sock, body, shoe=None, garment=None):
+    def __init__(self, sock, body, shoe=None, garment=None, *, render_only=False):
         import bpy
         self.sock = sock
         self.body = body
@@ -577,6 +587,12 @@ class FrameFit:
         self.garments = _normalize_group(garment)
         self.objects = (sock, body, *self.shoes, *self.garments)
         self.hides = [ob.hide_render for ob in self.objects]
+        # Track all participants so a keyed reveal invalidates the session.
+        # Hidden helpers can still be intentional obstacles in a manual snapshot.
+        self._render_only = render_only
+        if render_only:
+            self.shoes = [ob for ob in self.shoes if not ob.hide_render]
+            self.garments = [ob for ob in self.garments if not ob.hide_render]
         self._active = True
         self.copies = {}
         self._copy_entries = []
@@ -639,7 +655,13 @@ class FrameFit:
             copy = self.copies[key]
             copy.matrix_world = ob.matrix_world
             old = copy.data
-            copy.data = bpy.data.meshes.new_from_object(ob.evaluated_get(ctx), preserve_all_data_layers=True, depsgraph=ctx)
+            # Reuse this frame's evaluated mesh. Requesting all original layers
+            # forces a second modifier evaluation, including subdivision.
+            evaluated = ob.evaluated_get(ctx)
+            # Static snapshots can later be edited. Retain all their original
+            # layers, including weights unused by the evaluated render mesh.
+            copy.data = bpy.data.meshes.new_from_object(evaluated,
+                preserve_all_data_layers=not self._render_only, depsgraph=ctx)
             if not old.users:
                 bpy.data.meshes.remove(old)
             if group_key == 's':

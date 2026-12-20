@@ -3,6 +3,8 @@
 import math
 from collections import defaultdict
 
+import numpy as np
+
 
 def _edge(first, second):
     return min(first, second), max(first, second)
@@ -83,50 +85,43 @@ def _add_weight(neighbors, first, second, weight):
     neighbors[second][first] += weight
 
 
-def _solve_laplacian(neighbors, rhs, values, pinned, sweeps):
-    """Warm start with symmetric SOR, then reduce the long-wavelength residual with PCG."""
-    rows = [tuple(row.items()) for row in neighbors]
-    diagonal = [sum(row.values()) for row in neighbors]
-    free = [index for index in range(len(values)) if index not in pinned and diagonal[index] > 0.0]
-    inverse = [1.0 / weight if weight else 0.0 for weight in diagonal]
-    orders = (free, free[::-1])
-    for _ in range(sweeps):
-        change = 0.0
-        for order in orders:
-            for index in order:
-                average = (rhs[index] + sum(weight * values[other] for other, weight in rows[index])) * inverse[index]
-                step = 1.55 * (average - values[index])
-                values[index] += step
-                change = max(change, abs(step))
-        if change < 1e-9:
-            return
+def _solve_laplacian(neighbors, rhs, values, pinned):
+    """Jacobi-preconditioned CG on the free vertices, keeping pinned values fixed."""
+    count = len(values)
+    degree = np.fromiter(map(len, neighbors), dtype=np.intp, count=count)
+    row = np.repeat(np.arange(count), degree)
+    col = np.fromiter((i for links in neighbors for i in links), dtype=np.intp, count=len(row))
+    weights = np.fromiter((w for links in neighbors for w in links.values()), dtype=float, count=len(row))
+    diagonal = np.bincount(row, weights, minlength=count)
+    free = diagonal > 0
+    for index in pinned:
+        if index is not None:
+            free[index] = False
+    inverse = np.zeros(count)
+    inverse[free] = 1.0 / diagonal[free]
 
-    residual = [0.0] * len(values)
-    direction = residual.copy()
-    product = residual.copy()
-    for index in free:
-        residual[index] = (rhs[index] - diagonal[index] * values[index]
-                           + sum(weight * values[other] for other, weight in rows[index]))
-        direction[index] = residual[index] * inverse[index]
-    energy = sum(residual[index] * direction[index] for index in free)
-    for _ in range(min(len(free), 1000)):
+    def multiply(vector):
+        return diagonal * vector - np.bincount(row, weights * vector[col], minlength=count)
+
+    x = np.asarray(values, dtype=float)
+    residual = rhs - multiply(x)
+    direction = residual * inverse
+    energy = np.sum(residual * direction)
+    for _ in range(min(int(free.sum()), 1500)):
         if energy < 1e-19:
             break
-        for index in free:
-            product[index] = (diagonal[index] * direction[index]
-                              - sum(weight * direction[other] for other, weight in rows[index]))
-        denominator = sum(direction[index] * product[index] for index in free)
+        product = multiply(direction)
+        denominator = np.sum(direction * product)
         if denominator <= 0.0:
             break
         step = energy / denominator
-        for index in free:
-            values[index] += step * direction[index]
-            residual[index] -= step * product[index]
-        updated = sum(residual[index] ** 2 * inverse[index] for index in free)
-        beta = updated / energy
-        for index in free:
-            direction[index] = residual[index] * inverse[index] + beta * direction[index]
+        x += step * direction
+        residual -= step * product
+        preconditioned = residual * inverse
+        updated = np.sum(residual * preconditioned)
+        direction = preconditioned + (updated / energy) * direction
         energy = updated
+    values[:] = x.tolist()
 
 
 def solve_periodic_uv(points, triangles, seam, initial_u, initial_v, bottom, pole=None):
@@ -150,7 +145,7 @@ def solve_periodic_uv(points, triangles, seam, initial_u, initial_v, bottom, pol
     for index in seam:
         u_values[index] = 0.0
     anchor = seam[min(len(seam) // 2, len(seam) - 1 - int(pole is not None))]
-    _solve_laplacian(circumferential, u_rhs, u_values, {anchor, pole}, 96)
+    _solve_laplacian(circumferential, u_rhs, u_values, {anchor, pole})
     for index in seam:
         if index != pole:
             value = u_values[index]
@@ -176,6 +171,6 @@ def solve_periodic_uv(points, triangles, seam, initial_u, initial_v, bottom, pol
     if up_flux < 0.0:
         v_rhs = [-value for value in v_rhs]
     v_values = [value - initial_v[bottom] for value in initial_v]
-    _solve_laplacian(vertical, v_rhs, v_values, {bottom}, 128)
+    _solve_laplacian(vertical, v_rhs, v_values, {bottom})
     return [tuple((angle, v_values[index]) for index, angle in zip(triangle, angles))
             for triangle, angles in zip(triangles, unwrapped)]

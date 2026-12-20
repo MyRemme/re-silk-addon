@@ -61,16 +61,21 @@ class GPUSelection(unittest.TestCase):
         for blocks in (self.bpy.data.cameras, self.bpy.data.meshes, self.bpy.data.objects):
             self.assertEqual(blocks.new.call_count, blocks.remove.call_count)
 
-    def test_optix_first(self):
-        self.assertEqual(self.select(), 'OPTIX')
-        self.assertEqual(self.trials, ['OPTIX'])
-
-    def test_retry_optix_after_previous_fallback(self):
-        self.fail.add('OPTIX')
+    def test_direct_cuda_only(self):
         self.assertEqual(self.select(), 'CUDA')
-        self.fail.clear()
-        self.assertEqual(self.select(), 'OPTIX')
-        self.assertEqual(self.trials, ['OPTIX', 'CUDA', 'OPTIX'])
+        self.assertEqual(self.trials, ['CUDA'])
+        self.assertTrue(self.scene.cycles.denoising_use_gpu)
+
+    def test_probe_cuda_for_each_job(self):
+        self.select()
+        self.select()
+        self.assertEqual(self.trials, ['CUDA', 'CUDA'])
+
+    def test_reject_engine_change(self):
+        backend = self.select()
+        self.scene.render.engine = 'BLENDER_EEVEE'
+        with self.assertRaisesRegex(RuntimeError, 'engine changed'):
+            self.module.check_device(self.scene, backend)
 
     def test_missing_optix(self):
         self.devices.pop()
@@ -79,7 +84,7 @@ class GPUSelection(unittest.TestCase):
 
     def test_disconnected_devices_in_preferences_never_render(self):
         self.prefs.get_devices_for_type = lambda backend: [self.devices[0]]
-        with self.assertRaisesRegex(RuntimeError, 'OPTIX.*CUDA'):
+        with self.assertRaisesRegex(RuntimeError, 'CUDA'):
             self.select()
         self.assertEqual(self.trials, [])
 
@@ -89,24 +94,24 @@ class GPUSelection(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'exclusive'):
             self.module.check_device(self.scene, backend)
 
-    def test_both_fail(self):
-        self.fail.update(('OPTIX', 'CUDA'))
-        with self.assertRaisesRegex(RuntimeError, 'OPTIX.*CUDA'):
+    def test_cuda_failure_never_tries_another_backend(self):
+        self.fail.add('CUDA')
+        with self.assertRaisesRegex(RuntimeError, 'CUDA'):
             self.select()
         self.assert_gpu()
-        self.assertEqual(self.trials, ['OPTIX', 'CUDA'])
+        self.assertEqual(self.trials, ['CUDA'])
 
     def test_sequence_restores_preferences_even_on_failure(self):
         self.bpy.app.background = False
         self.devices[1].use = False
-        for failures in (set(), {'OPTIX'}, {'OPTIX', 'CUDA'}):
+        for failures in (set(), {'CUDA'}):
             with self.subTest(failures=failures), contextlib.redirect_stdout(io.StringIO()):
                 self.fail = failures
-                expected = 'No working Cycles GPU' if len(failures) == 2 else 'interrupted'
+                expected = 'No working Cycles GPU' if failures else 'interrupted'
                 with self.assertRaisesRegex(RuntimeError, expected):
                     with self.module.sequence_device(self.scene) as backend:
                         self.assert_gpu()
-                        self.assertEqual(backend, 'CUDA' if failures else 'OPTIX')
+                        self.assertEqual(backend, 'CUDA')
                         raise RuntimeError('interrupted')
                 self.assertEqual(self.prefs.compute_device_type, 'NONE')
                 self.assertEqual([d.use for d in self.devices], [True, False, True])
@@ -124,5 +129,5 @@ class GPUSelection(unittest.TestCase):
         entry = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, bpy=self.bpy), contextlib.redirect_stdout(io.StringIO()):
             spec.loader.exec_module(entry)
-            self.assertEqual(entry.configure(self.scene), 'OPTIX')
+            self.assertEqual(entry.configure(self.scene), 'CUDA')
         self.assert_gpu()

@@ -22,16 +22,16 @@ TOE_COORD_ATTR = "RE_Toe_Coord"
 TOE_SIDE_ATTR = "RE_Toe_Side"
 
 # Packed attributes read by shaders (cuts 7 shader attribute slots down to 2 for EEVEE Next!):
-#   RE_Cutout_SDF (FLOAT_COLOR / RGBA): R=sandal_sdf, G=thong_sdf, B=reserved, A=toe_coord
-#   RE_Hem_Data   (FLOAT_VECTOR / XYZ): X=hem_arc, Y=is_piping, Z=pipe_v
+#   RE_Cutout_SDF (FLOAT_COLOR / RGBA): R=sandal_sdf, G=thong_sdf, B=toe panel X, A=toe_coord
+#   RE_Hem_Data   (FLOAT_VECTOR / XYZ): X=hem_arc, Y=is_piping, Z=toe panel Y or pipe_v
 CUTOUT_SDF_PACKED_ATTR = "RE_Cutout_SDF"
 HEM_DATA_PACKED_ATTR = "RE_Hem_Data"
 
 PIPING_MOD_NAME = "RE_丝袜实体锁边"
 PIPING_GN_NAME = "RE_丝袜实体包边V24"
-PIPING_GN_VERSION = "2.4.10"
+PIPING_GN_VERSION = "2.4.11"
 
-TOE_COORD_VERSION = 7
+TOE_COORD_VERSION = 9
 TOE_COORD_VERSION_KEY = "re_silk_toe_coord_version"
 
 
@@ -208,6 +208,7 @@ def _compute_foot_sdfs(
     thong_sdf: array,
     toe_coord: array,
     toe_side: array,
+    panel: array,
 ) -> None:
     """Compute metric SDFs (meters: <0 fabric, =0 edge, >0 bare skin) for one foot."""
     offsets = [points[i] - origin for i in foot_verts]
@@ -379,6 +380,11 @@ def _compute_foot_sdfs(
             if lin > toe_coord[idx]:
                 toe_coord[idx] = lin
                 toe_side[idx] = s_norm
+                # A separate fine-gauge toe panel avoids the conformal UV pole.
+                # Fan out the dorsal grid as it rolls over the front and sides.
+                drop = _clamp((u_mid - u_v) / max(.018, foot_w * .34), -.65, .65)
+                panel[2 * idx] = (m_v - m_mid_ff) * (1.17 + .42 * drop)
+                panel[2 * idx + 1] = (a_r - .69 * foot_len) * (1.17 + .48 * drop)
 
         # ------------------------------------------------------------------
         # Style 0: Pure C-infinity smooth concave Sandal U-cut (ZERO ^ beak!)
@@ -554,6 +560,7 @@ def _write_packed_attributes(
     thong_sdf: array,
     toe_coord: array,
     hem_arc: array,
+    panel: array,
 ) -> None:
     """Write packed shader attributes (RE_Cutout_SDF RGBA + RE_Hem_Data XYZ) to minimize EEVEE vertex attr slots."""
     n = len(sandal_sdf)
@@ -563,12 +570,12 @@ def _write_packed_attributes(
         o4 = 4 * i
         rgba[o4] = sandal_sdf[i]
         rgba[o4 + 1] = thong_sdf[i]
-        rgba[o4 + 2] = thong_sdf[i]
+        rgba[o4 + 2] = panel[2*i]
         rgba[o4 + 3] = toe_coord[i]
         o3 = 3 * i
         vec3[o3] = hem_arc[i]
         vec3[o3 + 1] = 0.0  # is_piping = 0 on base stocking mesh
-        vec3[o3 + 2] = 0.0  # pipe_v
+        vec3[o3 + 2] = panel[2*i+1]  # pipe_v only on generated piping
 
     if bm is not None:
         c_layer = bm.verts.layers.float_color.get(CUTOUT_SDF_PACKED_ATTR)
@@ -579,8 +586,8 @@ def _write_packed_attributes(
             v_layer = bm.verts.layers.float_vector.new(HEM_DATA_PACKED_ATTR)
         for vert in bm.verts:
             i = vert.index
-            vert[c_layer] = (sandal_sdf[i], thong_sdf[i], thong_sdf[i], toe_coord[i])
-            vert[v_layer] = Vector((hem_arc[i], 0.0, 0.0))
+            vert[c_layer] = (sandal_sdf[i], thong_sdf[i], panel[2*i], toe_coord[i])
+            vert[v_layer] = Vector((hem_arc[i], 0.0, panel[2*i+1]))
     else:
         c_attr = mesh.attributes.get(CUTOUT_SDF_PACKED_ATTR)
         if c_attr is None or c_attr.domain != "POINT" or c_attr.data_type != "FLOAT_COLOR":
@@ -640,6 +647,7 @@ def ensure_foot_cutout_attributes(obj, regions=(), force: bool = False, active_s
     thong_sdf = array("f", [-0.08]) * n
     toe_coord = array("f", [0.0]) * n
     toe_side = array("f", [0.0]) * n
+    panel = array("f", [0.0]) * (2*n)
 
     body_points = _find_source_body_points(obj)
 
@@ -660,7 +668,10 @@ def ensure_foot_cutout_attributes(obj, regions=(), force: bool = False, active_s
             span = max(z[i] for i in leg) - base
             if span <= 1e-8 or (span < 0.15 * global_span and len(leg) < 20):
                 continue
-            ankle_low, ankle_high = base + 0.15 * span, base + 0.22 * span
+            # An ankle gap can leave a short, detached foot island. Using
+            # 15% of that island cuts through the toes and loses the instep.
+            ankle_low = base + min(.72 * span, .15 * global_span)
+            ankle_high = base + min(span, .22 * global_span)
             lower = {i for i in leg if z[i] <= ankle_high}
             for foot in _connected_components(sorted(lower), lambda i: (j for j in neighbors[i] if j in lower)):
                 sole = [i for i in foot if z[i] < ankle_low]
@@ -684,7 +695,7 @@ def ensure_foot_cutout_attributes(obj, regions=(), force: bool = False, active_s
             for sole, ankle, origin, base, span in foot_parts:
                 _compute_foot_sdfs(
                     points, normals, sole, ankle, origin, base, span, center, body_points,
-                    sandal_sdf, thong_sdf, toe_coord, toe_side,
+                    sandal_sdf, thong_sdf, toe_coord, toe_side, panel,
                 )
 
             # Laplacian SDF smoothing ONLY on sandal_sdf (4 passes erases single-vertex ridge pimples cleanly);
@@ -717,7 +728,7 @@ def ensure_foot_cutout_attributes(obj, regions=(), force: bool = False, active_s
     _write_point_float_attr(mesh, bm, SANDAL_SDF_ATTR, sandal_sdf)
     _write_point_float_attr(mesh, bm, THONG_SDF_ATTR, thong_sdf)
     _write_point_float_attr(mesh, bm, HEM_ARC_ATTR, hem_arc)
-    _write_packed_attributes(mesh, bm, sandal_sdf, thong_sdf, toe_coord, hem_arc)
+    _write_packed_attributes(mesh, bm, sandal_sdf, thong_sdf, toe_coord, hem_arc, panel)
 
     if bm is not None:
         bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
@@ -747,14 +758,14 @@ def refresh_hem_arc_for_style(obj, style: int, opening: float = 0.48) -> bool:
     _write_point_float_attr(mesh, None, HEM_ARC_ATTR, hem_arc)
 
     vec3 = array("f", [0.0]) * (3 * n)
-    for i in range(n):
-        vec3[3 * i] = hem_arc[i]
     v_attr = mesh.attributes.get(HEM_DATA_PACKED_ATTR)
     if v_attr is None or v_attr.domain != "POINT" or v_attr.data_type != "FLOAT_VECTOR":
         if v_attr is not None:
             mesh.attributes.remove(v_attr)
         v_attr = mesh.attributes.new(name=HEM_DATA_PACKED_ATTR, type="FLOAT_VECTOR", domain="POINT")
     if n:
+        v_attr.data.foreach_get("vector", vec3)
+        vec3[::3] = hem_arc
         v_attr.data.foreach_set("vector", vec3)
     mesh.update()
     return True
@@ -1051,7 +1062,88 @@ def _build_piping_gn_group() -> bpy.types.NodeTree:
     link(set_pos2.outputs["Geometry"], set_pos3.inputs["Geometry"])
     link(sock_out(blur_pos2, "Value", "VECTOR"), set_pos3.inputs["Position"])
 
-    curve_ready = set_pos3.outputs["Geometry"]
+    # Find the channel from *inside* both toes. A nearest-point query alone
+    # can snap to the other toe as the clearance falls below one stitch.
+    # Work on curve points, before the sweep, so the ten profile vertices
+    # receive one correction and the radius test uses the corrected center.
+    def channel_center(geometry, x, relax):
+        def node(kind, col, row, **props):
+            return new(kind, (x+190*col, -3500-250*row), **props)
+
+        def vec(op, a, b, col, row):
+            n = node("ShaderNodeVectorMath", col, row, operation=op)
+            link(a, n.inputs[0])
+            if op == "SCALE":
+                if isinstance(b, float):
+                    n.inputs["Scale"].default_value = b
+                else:
+                    link(b, n.inputs["Scale"])
+            elif b is not None:
+                link(b, n.inputs[1])
+            return n.outputs["Value" if op == "DOT_PRODUCT" else "Vector"]
+
+        def calc(op, a, b, col, row):
+            n = node("ShaderNodeMath", col, row, operation=op)
+            for i, v in enumerate((a, b)):
+                if isinstance(v, float):
+                    n.inputs[i].default_value = v
+                else:
+                    link(v, n.inputs[i])
+            return n.outputs[0]
+
+        pos = pos_src.outputs[0]
+        nearest = node("GeometryNodeSampleNearestSurface", 0, 1, data_type="FLOAT_VECTOR")
+        link(skin.outputs["Geometry"], nearest.inputs["Mesh"])
+        link(nrm_src.outputs[0], sock_in(nearest, "Value", "VECTOR"))
+        axis = vec("NORMALIZE", sock_out(nearest, "Value", "VECTOR"), None, 1, 1)
+        reach = .0013
+        hits = []
+        for row, sign in enumerate((1., -1.)):
+            direction = vec("SCALE", axis, sign, 2, row*2)
+            start = vec("ADD", pos, vec("SCALE", direction, -reach, 3, row*2), 4, row*2)
+            ray = node("GeometryNodeRaycast", 5, row*2, data_type="FLOAT", label="Web wall exit")
+            link(skin.outputs["Geometry"], ray.inputs["Target Geometry"])
+            link(start, ray.inputs["Source Position"])
+            link(direction, ray.inputs["Ray Direction"])
+            ray.inputs["Ray Length"].default_value = 2*reach
+            facing = vec("DOT_PRODUCT", direction, ray.outputs["Hit Normal"], 6, row*2)
+            hits.append((ray.outputs["Hit Distance"], ray.outputs["Hit Normal"],
+                         calc("GREATER_THAN", facing, .7, 7, row*2)))
+        (a, na, va), (b, nb, vb) = hits
+        valid = calc("MULTIPLY", va, vb, 8, 1)
+        gap = calc("SUBTRACT", 2*reach, calc("ADD", a, b, 7, 3), 8, 3)
+        if relax:
+            # Slide tangentially toward widening space only at a pinch.
+            # Blur the displacement along each spline, never across toes.
+            slope = vec("ADD", na, nb, 8, 4)
+            along = vec("DOT_PRODUCT", slope, axis, 9, 4)
+            across = vec("SUBTRACT", slope, vec("SCALE", axis, along, 10, 4), 11, 4)
+            deficit = calc("MAXIMUM", calc("SUBTRACT", .00018, gap, 9, 3), 0., 10, 3)
+            step = calc("MINIMUM", calc("MULTIPLY", deficit, 3., 11, 3), .00065, 12, 3)
+            delta = vec("SCALE", vec("NORMALIZE", across, None, 12, 4),
+                        calc("MULTIPLY", step, valid, 13, 3), 14, 3)
+            smooth = node("GeometryNodeBlurAttribute", 15, 3, data_type="FLOAT_VECTOR")
+            link(delta, sock_in(smooth, "Value", "VECTOR"))
+            smooth.inputs["Iterations"].default_value = 5
+            delta = sock_out(smooth, "Value", "VECTOR")
+        else:
+            # Fade to the artist's original path in a wide or open channel.
+            weight = node("ShaderNodeMapRange", 9, 3)
+            link(gap, weight.inputs["Value"])
+            weight.inputs["From Min"].default_value = .0005
+            weight.inputs["From Max"].default_value = .0012
+            weight.inputs["To Min"].default_value = 1.
+            weight.inputs["To Max"].default_value = 0.
+            blend = calc("MULTIPLY", weight.outputs[0], valid, 10, 1)
+            half = calc("MULTIPLY", calc("SUBTRACT", a, b, 9, 0), .5, 10, 0)
+            delta = vec("SCALE", axis, calc("MULTIPLY", half, blend, 11, 0), 12, 0)
+        adjusted = node("GeometryNodeSetPosition", 16, 0, label="Web centerline")
+        link(geometry, adjusted.inputs["Geometry"])
+        link(delta, adjusted.inputs["Offset"])
+        return adjusted.outputs["Geometry"], None if relax else blend
+
+    relaxed, _ = channel_center(set_pos3.outputs["Geometry"], -1500, True)
+    curve_ready, centered = channel_center(relaxed, 1900, False)
     # Blender 4.0 has Set Curve Normal but lacks the FREE normal input.
     if bpy.app.version >= (4, 1, 0):
         set_cnrm = new("GeometryNodeSetCurveNormal", (1040, 280))
@@ -1102,16 +1194,18 @@ def _build_piping_gn_group() -> bpy.types.NodeTree:
     # normal alone cannot see the opposite wall of a narrow toe channel.
     def capture(geo, value, kind, label, loc):
         node = new("GeometryNodeCaptureAttribute", loc, domain="POINT", label=label)
+        field_type = "FLOAT" if kind == "VALUE" else kind
         if hasattr(node, "capture_items"):
-            node.capture_items.new(kind, label)
+            node.capture_items.new(field_type, label)
         else:
-            node.data_type = "FLOAT_VECTOR" if kind == "VECTOR" else kind
+            node.data_type = "FLOAT_VECTOR" if kind == "VECTOR" else field_type
         link(geo, node.inputs["Geometry"])
         link(value, next(s for s in node.inputs if s.type == kind and s.enabled))
         return node.outputs["Geometry"], next(s for s in node.outputs if s.type == kind and s.enabled)
 
     index = new("GeometryNodeInputIndex", (1270, 80))
-    curve, ring = capture(store_arc.outputs["Geometry"], index.outputs[0], "INT", "Ring", (1260, 390))
+    curve, protected = capture(store_arc.outputs["Geometry"], centered, "VALUE", "Web", (1060, 390))
+    curve, ring = capture(curve, index.outputs[0], "INT", "Ring", (1260, 390))
     curve, root = capture(curve, pos_src.outputs[0], "VECTOR", "Center", (1460, 390))
 
     c2m = new("GeometryNodeCurveToMesh", (1660, 320))
@@ -1256,6 +1350,9 @@ def _build_piping_gn_group() -> bpy.types.NodeTree:
         local=scalar('LESS_THAN',distance,.0030,600,-220)
         vector=new("ShaderNodeVectorMath",(loc+1020,-1850),operation="SCALE")
         link(normal,vector.inputs[0])
+        if loc != 1600:
+            free = scalar('SUBTRACT',1.,protected,1700,-320)
+            correction = scalar('MULTIPLY',correction,free,1900,-320)
         link(correction,vector.inputs["Scale"])
         displace=new("GeometryNodeSetPosition",(loc+1220,-1850),label="Posed skin clearance")
         link(geometry,displace.inputs["Geometry"])

@@ -153,11 +153,13 @@ def _soak(out, sock, body, garments, socket):
             reference[phase] = core.copy()
         drift = float(np.linalg.norm(core-reference[phase], axis=1).max())
         assert drift < 1e-5, (f, drift)
-        assert len(bpy.data.objects) == initial[0]+3 and len(bpy.data.meshes) == initial[1]+3
+        count = 2 if 81 <= f <= 120 else 3
+        assert len(bpy.data.objects) == initial[0]+count and len(bpy.data.meshes) == initial[1]+count
+        assert (trim in fit.garments) == (count == 3)
         for key, original, _, _ in fit._copy_entries:
             copy = fit.copies[key]
             assert original.hide_render
-            assert copy.hide_render == (original == trim and 81 <= f <= 120)
+            assert not copy.hide_render
             assert (copy.matrix_world.translation-original.matrix_world.translation).length < 1e-6
         if not sessions or sessions[-1] is not fit:
             sessions.append(fit)

@@ -3,6 +3,8 @@ __pycache__/
 *.blend1
 .DS_Store
 Thumbs.db
+/.cache/CUDA/
+/.cache/OptiX/
 
 # Local QA assets, test models, reference photos and historical draft archives
 handoff_assets/

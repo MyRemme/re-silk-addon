@@ -436,7 +436,7 @@ def _sequence_template(scene):
 class CYRENE_SILK_OT_render_fit_sequence(bpy.types.Operator):
     bl_idname='cyrene_silk.render_fit_sequence'
     bl_label='逐帧校对渲染序列'
-    bl_description='按场景范围、帧步长和覆盖设置输出静帧序列，提示残余接触帧。Cycles 仅使用 OptiX 或 CUDA，结束后恢复设置'
+    bl_description='按场景范围、帧步长和覆盖设置输出静帧序列，提示残余接触帧。Cycles 仅使用 CUDA GPU，结束后恢复设置'
     bl_options={'REGISTER'}
 
     @classmethod
@@ -492,7 +492,7 @@ class CYRENE_SILK_OT_render_fit_sequence(bpy.types.Operator):
                     mode, opening = _cutout_state(obj)
                     if fit is None or not fit.resume_frame():
                         copies.close()
-                        fit = FrameFit(obj, body, shoes, clothes)
+                        fit = FrameFit(obj, body, shoes, clothes, render_only=True)
                         copies.callback(fit.close)
                     try:
                         summary = fit.prepare(mode, opening=opening)[1]

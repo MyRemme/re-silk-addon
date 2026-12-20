@@ -19,6 +19,7 @@ def digest(data):
 
 
 def verify(out, fixture):
+    qa.disable_file_previews()
     addon = qa.install(out)
     context = bpy.context
     ops = bpy.ops.cyrene_silk
@@ -26,6 +27,9 @@ def verify(out, fixture):
     masks = addon.toe_web.MASKS
     meta = json.loads((fixture / 'info.json').read_text(encoding='utf8'))
     old = io._read_preset(fixture / 'old.json')
+    expected_params = {**old['params'], addon.materials.TEAR_SEED: 0.0,
+                       addon.materials.WET_SPLASH: 0.0, addon.materials.WET_SWEAT: 0.0,
+                       addon.materials.TEAR_PROGRESS: 1.0, addon.materials.TEAR_BRIDGES: 0.5}
     source = fixture / 'old-copy.blend'
     source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     assert old['schema_ver'] == '2.8.0'
@@ -40,6 +44,7 @@ def verify(out, fixture):
     def roundtrip(name):
         path = out / (name + '.blend')
         assert not path.exists()
+        qa.disable_file_previews()
         assert bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, relative_remap=False) == {'FINISHED'}
         return reopen(path)
 
@@ -62,12 +67,13 @@ def verify(out, fixture):
                 [digest(marked(obj.data, name)) for name in masks])
 
     obj = reopen(source)
+    assert ops.upgrade_material() == {"FINISHED"}
     node = addon.get_stocking_shader_group_node(obj)
     assert node.node_tree.get('re_silk_builder_ver') == addon.materials.BUILDER_VERSION
     assert obj.modifiers.get(addon.toe_web.FIT)
     pipe = addon.foot_cutout.get_piping_modifier(obj)
     assert pipe.node_group.get('re_silk_pipe_ver') == addon.foot_cutout.PIPING_GN_VERSION
-    assert digest(io._capture_preset(context)['params']) == digest(old['params'])
+    assert digest(io._capture_preset(context)['params']) == digest(expected_params)
     print('PASS MIGRATION', len(old['params']), digest(old['params']), flush=True)
     expected_colors = {name: original_color(obj.data, name) for name in masks}
     assert all(.75 < rgba[0] < .88 and rgba[1] < .3 for rgba in expected_colors.values())
@@ -77,7 +83,7 @@ def verify(out, fixture):
         assert original_color(obj.data, name) == expected_colors[name]
     print('PASS ORIGINAL BYTES', expected_colors, flush=True)
     assert ops.import_user_preset(filepath=str(fixture / 'old.json'), save_to_library=False) == {'FINISHED'}
-    assert digest(io._capture_preset(context)['params']) == digest(old['params'])
+    assert digest(io._capture_preset(context)['params']) == digest(expected_params)
 
     mesh = obj.data
     transient = [i for i, v in enumerate(mesh.attributes[addon.toe_web.ORIGINAL].data) if v.value < 0]

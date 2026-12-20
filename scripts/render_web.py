@@ -104,6 +104,9 @@ def shot(name, params, view, strip=False):
     key.size_y = .8 if strip else .26
     bpy.context.view_layer.update()
     s.render.filepath = str(out/(name+'.png'))
+    if phase != 'eevee':
+        from cyrene_silk_oneclick.cycles_gpu52 import check_device
+        check_device(s, backend)
     assert bpy.ops.render.render(write_still=True) == {'FINISHED'}
     with (out/'images.jsonl').open('a',encoding='utf8') as stream:
         print(json.dumps(dict(file=name+'.png',version=bpy.app.version,engine=s.render.engine,view=view,distance=distance,
@@ -161,7 +164,7 @@ if phase in ('all','effects'):
     shot('rain',style(wet='RAIN'),calf)
     shot('snag',style(tear='SNAG'),calf)
     shot('rip',style(tear='RIP'),calf)
-if phase in ('all','eevee'):
+if phase=='eevee':
     s.render.engine = 'BLENDER_EEVEE' if bpy.app.version >= (5,0,0) else 'BLENDER_EEVEE_NEXT'
     st.engine_mode = 'EEVEE'
     params = style(mode='THONG',pipe=True,denier=60)

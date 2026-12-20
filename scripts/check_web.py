@@ -19,6 +19,15 @@ def package_path():
     return directory.resolve() / f"re_silk_addon_v2.4.1_blender{suffix}.zip"
 
 
+def disable_file_previews():
+    """Avoid writing .blend preview thumbnails during headless tests (works around Blender 5.2.2 Windows .thumbnails path bug)."""
+    filepaths = bpy.context.preferences.filepaths
+    if hasattr(filepaths, "file_preview_type"):
+        filepaths.file_preview_type = "NONE"
+    if hasattr(filepaths, "save_preview_images"):
+        filepaths.save_preview_images = False
+
+
 def install(out):
     legacy = bpy.app.version < (4, 2, 0)
     archive = package_path()
@@ -201,6 +210,7 @@ def run(unregister=True):
     out = BASE/args[0]
     mode = args[1] if len(args)>1 else 'fixture'
     a = install(out)
+    disable_file_previews()
     ops = bpy.ops.cyrene_silk
     s = bpy.context.scene
     settings = s.cyrene_silk
@@ -247,6 +257,7 @@ def run(unregister=True):
     assert np.array_equal(before,[v.co[:] for v in body.data.vertices])
     assert ops.set_open_toe_preset(mode='THONG')=={'FINISHED'}
     reopened=out/'web.blend'
+    disable_file_previews()
     bpy.ops.wm.save_as_mainfile(filepath=str(reopened),copy=True)
     bpy.ops.wm.open_mainfile(filepath=str(reopened),use_scripts=False)
     o=bpy.context.object

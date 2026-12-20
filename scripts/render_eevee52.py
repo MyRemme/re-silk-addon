@@ -7,7 +7,7 @@ Run from repo root:
 
 Installs the candidate ZIP into an isolated staging directory (never imports workspace src/),
 renders all 9 stocking presets + V2.4.1 effects/cutouts/glare in EEVEE Next and key Cycles A/B
-comparisons (strict OptiX -> CUDA GPU fallback, CPU disabled), and outputs labeled contact sheets.
+comparisons (CUDA GPU only, CPU disabled), and outputs labeled contact sheets.
 """
 import hashlib
 import json
@@ -307,7 +307,7 @@ def main():
         aim(view_key)
         s.render.filepath = str(fp)
         if s.render.engine == "CYCLES":
-            assert s.cycles.device == "GPU" and cycles_backend in ("OPTIX", "CUDA")
+            assert s.cycles.device == "GPU" and cycles_backend == "CUDA"
             assert not any(
                 d.use and d.type == "CPU"
                 for d in bpy.context.preferences.addons["cycles"].preferences.devices

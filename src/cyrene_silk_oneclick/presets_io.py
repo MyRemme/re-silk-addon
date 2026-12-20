@@ -159,7 +159,7 @@ def _validate_parameter(name, value, is_color):
 
 
 def _apply_params(obj, node, params):
-    from . import get_drive_modifier, sync_cuff_cut_to_material, prepare_cutout, sync_cutout
+    from . import get_drive_modifier, sync_cuff_cut_to_material, prepare_cutout, sync_cutout, tear_geometry
 
     mat = obj.active_material
     if mat.library is not None:
@@ -170,6 +170,7 @@ def _apply_params(obj, node, params):
     ]
     cuff = node.inputs.get(materials.CUFF_TOP)
     old_cuff = cuff.default_value if cuff is not None else None
+    tear_geometry.clear(obj)
     if materials.OPEN_TOE in node.inputs:
         opening = params.get(materials.OPEN_TOE, node.inputs[materials.OPEN_TOE].default_value)
         style = params.get(materials.OPEN_TOE_STYLE, node.inputs[materials.OPEN_TOE_STYLE].default_value)
@@ -181,6 +182,7 @@ def _apply_params(obj, node, params):
     sync_cutout(obj, bpy.context.scene.cyrene_silk)
     if cuff is not None and cuff.default_value != old_cuff:
         sync_cuff_cut_to_material(obj, get_drive_modifier(obj), mat)
+    tear_geometry.sync_from_material(obj)
 
 
 def _apply_preset(context, data):

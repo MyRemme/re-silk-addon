@@ -6,6 +6,7 @@ param(
  [switch]$StartupOnly
 )
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot/check_blender_startup.ps1"
 $PSNativeCommandUseErrorActionPreference=$false
 $project=Split-Path -Parent $PSScriptRoot
 $root=Join-Path $project 'handoff_assets/renders/v24_rework/dance52'
@@ -30,16 +31,23 @@ if (-not ('SilkBatch.ErrorMode' -as [type])) {
 }
 function Assert-SilkBatchResult([string]$step, [int]$code, [string]$marker) {
     $log=Join-Path $box "$step.log"
-    Set-Content (Join-Path $box "$step.status") $code
+    $statusFile = Join-Path $box "$step.status"
+    Set-Content $statusFile $(if ($code -ne 0) { $code } else { 1 })
     if ($code -ne 0 -or !(Select-String -SimpleMatch $marker -LiteralPath $log -Quiet)) {
         $message="Blender $v $step failed (0x{0:X8}), expected '$marker'. See $log" -f $code
         Add-Content -LiteralPath $log -Value $message
         throw $message
     }
+    if ($step -eq 'startup') { Test-SilkBackgroundStartup $bin $box $v }
+    else { Assert-SilkBlenderLog $log }
+    Set-Content $statusFile 0
     Write-Output "$step $v passed"
 }
 $oldMode=[SilkBatch.ErrorMode]::GetErrorMode()
+$oldTemp, $oldTmp, $oldTmpDir = $env:TEMP, $env:TMP, $env:TMPDIR
+$oldCudaCache, $oldOptixCache = $env:CUDA_CACHE_PATH, $env:OPTIX_CACHE_PATH
 try {
+& "$PSScriptRoot/set_gpu_cache.ps1"
 [void][SilkBatch.ErrorMode]::SetErrorMode($oldMode -bor 3)
 foreach($v in $Versions){
     $name="blender-$v-windows-x64"
@@ -68,6 +76,8 @@ foreach($v in $Versions){
     Assert-SilkBatchResult motion $LASTEXITCODE 'PASS COMPAT'
 }
 } finally {
+    $env:CUDA_CACHE_PATH, $env:OPTIX_CACHE_PATH = $oldCudaCache, $oldOptixCache
+    $env:TEMP, $env:TMP, $env:TMPDIR = $oldTemp, $oldTmp, $oldTmpDir
     [void][SilkBatch.ErrorMode]::SetErrorMode($oldMode)
 }
 

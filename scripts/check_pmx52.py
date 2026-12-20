@@ -52,7 +52,7 @@ archive = qa.package_path()
 digest = hashlib.sha256(archive.read_bytes()).hexdigest()
 a = qa.install(out)
 m, ops = a.materials, bpy.ops.cyrene_silk
-assert m.BUILDER_VERSION=='2.9.3', 'obsolete preset batch'
+assert m.BUILDER_VERSION=='2.16.0', 'obsolete preset batch'
 styles=ops.set_open_toe_preset.get_rna_type().properties['mode'].enum_items
 assert {e.identifier for e in styles}=={'OFF','SANDAL','THONG'}
 s = bpy.context.scene
@@ -704,7 +704,9 @@ if stage not in ('check','quick'):
         s.cycles.samples = samples
         bpy.context.view_layer.update()
         path = out / (tag+'.png')
-        assert s.cycles.device=='GPU' and api in ('CUDA','OPTIX')
+        from cyrene_silk_oneclick.cycles_gpu52 import check_device
+        assert s.render.engine == 'CYCLES' and api == 'CUDA'
+        check_device(s, api)
         assert not any(d.use and d.type=='CPU' for d in bpy.context.preferences.addons['cycles'].preferences.devices)
         assert not path.exists()
         s.render.filepath = str(path)

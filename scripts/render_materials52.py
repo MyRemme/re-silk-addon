@@ -215,6 +215,8 @@ def shot(tag, view, size, samples, params, lighting='studio'):
     assert not path.exists()
     s.render.filepath = str(path)
     start = time.monotonic()
+    from cyrene_silk_oneclick.cycles_gpu52 import check_device
+    check_device(s, api)
     assert bpy.ops.render.render(write_still=True) == {'FINISHED'} and path.is_file()
     rec = dict(file=path.name, version=bpy.app.version, engine=s.render.engine, device=api,
                package=digest, module=a.__file__, frame=s.frame_current, target='V32 +X',

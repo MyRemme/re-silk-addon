@@ -7,6 +7,7 @@ import bpy
 sys.path.insert(0,str(Path(__file__).parent))
 import check_web as qa
 
+qa.disable_file_previews()
 out = qa.BASE/sys.argv[-1]
 def isolated(path):
     print("ISOLATED",path,flush=True)

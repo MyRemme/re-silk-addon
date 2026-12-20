@@ -1,8 +1,8 @@
-# RE 丝袜预设 V2.4.1 Beta 2 (Blender Add-on)
+# RE 丝袜预设 V2.4.1 (Blender Add-on)
 
-> **[下载 Blender 4.2–5.x 安装包](releases/re_silk_addon_v2.4.1_blender4.2_5.x.zip?raw=1)** · **[下载 Blender 3.6–4.1 安装包](releases/re_silk_addon_v2.4.1_blender3.6_4.1.zip?raw=1)** · [稳定版](https://github.com/MyRemme/re-silk-addon/releases/latest)
+> **[下载 Blender 4.2–5.x 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender4.2_5.x.zip)** · **[下载 Blender 3.6–4.1 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender3.6_4.1.zip)** · [稳定版](https://github.com/MyRemme/re-silk-addon/releases/latest)
 >
-> Beta 2 默认在实体视图打开已有丝袜工程，保留旧材质并支持单独升级。新材质用轻量预览，完整细节请在 Cycles 中查看。大型工程建议先用 2K 贴图副本测试预览。夹趾锁边仍可能穿插，请在特写前检查趾缝。
+> V2.4.1 默认在实体视图打开已有丝袜工程，保留旧材质并支持单独升级。新材质用轻量预览，完整细节请在 Cycles 中查看。大型工程建议先用 2K 贴图副本测试预览。夹趾锁边仍可能穿插，请在特写前检查趾缝。
 
 跨 **Blender 3.6 – 5.3+** 的一键丝袜套用插件，内置 `RE_丝袜预设V2` 着色器与 `RE_丝袜真实物理应变驱动` 主曲率几何节点，专为 MMD / 角色素体与动画渲染打造。
 
@@ -15,6 +15,8 @@ V2.4.1 在原有基础之上全面升级至 **9 款核心材质预设 + 主曲�
 ---
 
 ## 效果展示
+
+以下为前期版本的效果示例。当前版本使用轻量材质预览，部分细节仅在 Cycles 中显示。
 
 <p align="center">
   <b>EEVEE Next · 全部 9 款材质预设（Blender 5.2 LTS）</b><br />
@@ -71,14 +73,14 @@ V2.4.1 在原有基础之上全面升级至 **9 款核心材质预设 + 主曲�
 
 ## 安装教程
 
-根据 Blender 版本下载本分支下方对应的 ZIP，无需解压。Beta 2 包内插件版本仍显示 2.4.1，着色器版本为 2.16.0。
+根据 Blender 版本下载下方对应的 ZIP，无需解压。插件版本为 2.4.1，着色器版本为 2.16.0。
 
-### 1. [Blender 4.2 – 5.x 安装包](releases/re_silk_addon_v2.4.1_blender4.2_5.x.zip?raw=1)
+### 1. [Blender 4.2 – 5.x 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender4.2_5.x.zip)
 1. 打开 Blender → 顶部菜单 **编辑 → 偏好设置 → 获取扩展**。
 2. 点击右上角向下的小箭头 `▾` → **从磁盘安装…**，选中 `re_silk_addon_v2.4.1_blender4.2_5.x.zip` 安装（也可以直接把 `.zip` 拖进 Blender 窗口松手安装）。
 3. 装完自动启用，在 3D 视口按 `N` 键，右侧边栏即可看到 **「RE 丝袜」** 面板。
 
-### 2. [Blender 3.6 – 4.1 安装包](releases/re_silk_addon_v2.4.1_blender3.6_4.1.zip?raw=1)
+### 2. [Blender 3.6 – 4.1 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender3.6_4.1.zip)
 1. 打开 Blender → 顶部菜单 **编辑 → 偏好设置 → 插件**。
 2. 点击右上角 **安装…**，选中 `re_silk_addon_v2.4.1_blender3.6_4.1.zip` 点安装插件。
 3. 勾选 **RE 丝袜预设 V2.4.1** 启用，回到 3D 视口按 `N` 键即可在右侧边栏看到 **「RE 丝袜」** 面板。
@@ -98,7 +100,7 @@ V2.4.1 在原有基础之上全面升级至 **9 款核心材质预设 + 主曲�
   - 交叉步可先用 **「烘焙双腿接触修正」**。需要校对裙摆等外衣时，选中外衣并让袜体保持活动状态。**「生成当前帧接触校对副本」** 仅在求解通过时保留静态副本，原件会在渲染中隐藏。继续制作动画前请先撤销快照。
   - **「逐帧校对渲染序列」** 会保留仍有接触的输出帧供检查。袜体与外衣的接触检查以原有素体与外衣的穿插为基准，无法自动修复模型自身的自交。
 
-### 逐帧校对更新（Beta 1）
+### 逐帧校对更新
 
 以下功能已包含在本分支的两个安装包中。
 
@@ -111,7 +113,7 @@ V2.4.1 在原有基础之上全面升级至 **9 款核心材质预设 + 主曲�
 
 ---
 
-## Beta 2 材质与四模型实测
+## 材质与四模型实测
 
 ### 低内存工作流程 · 着色器 2.16.0
 

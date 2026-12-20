@@ -21,7 +21,9 @@
 - 物体通过数据块引用保留原网格。参数不变时复用工作网格，重建后释放无用户的旧副本。已有形态键且尚未烘焙的网格跳过切口。渔网预设没有破损控件。
 - 一键套用检查贴合选项、网格计数、UV 和脚趾数据版本，复用已拟合的袜尖与修改器。移动顶点而未更改网格计数时，需要从素体重建才能重新贴合。渔网 UV 改用 Blender 内置 NumPy 批量计算稀疏拉普拉斯矩阵乘积，双脚间距检查共享同一次求值的 BVH。
 
-## 实测结果
+## 早期开发版实测结果
+
+以下数据来自早期开发批次。当前版本的脚本仅支持 Cycles CUDA，正式版兼容性与预览测试见 [README](../README.md)。
 
 运行 ./scripts/check_four_models.ps1 -Closeups -TearSequence，使用 Blender 5.2.2 读取测试模型/丝袜测试-1.blend。最终批次为 handoff_assets/four/tear-geometry-verified-02。两种引擎各通过 30 组全景，另有 20 张 Cycles、8 张 EEVEE 近景和祀的 37 帧 Cycles 撕裂序列。review.html 内可逐帧拖动。原工程测试前后 SHA-256 相同。
 

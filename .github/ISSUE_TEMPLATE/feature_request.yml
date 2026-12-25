@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new shader feature, rig compatibility improvement, or workflow enhancement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the workflow gap or rendering/rigging problem this feature would solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should the feature behave in the UI, shader graph, or geometry pipeline?
+    validations:
+      required: true
+
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Target Blender Versions & Engines
+      placeholder: "e.g., Blender 4.2–5.x, both EEVEE Next and Cycles"

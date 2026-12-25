@@ -6,10 +6,12 @@ Thumbs.db
 /.cache/CUDA/
 /.cache/OptiX/
 
-# Local QA assets, test models, reference photos and historical draft archives
+# Local agent scratch, QA assets, test models, reference media and historical draft archives
+.codex/
 handoff_assets/
 测试模型/
 丝袜实物参考图_PNG/
+参考视频/
 *.docx
 releases/re_preset.blend
 releases/readme.txt

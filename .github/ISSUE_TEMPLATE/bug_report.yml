@@ -1,0 +1,71 @@
+name: Bug Report
+description: Report a bug, Blender version incompatibility, shader artifact, or rig-fitting issue.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Briefly describe what went wrong and what you expected to happen.
+    validations:
+      required: true
+
+  - type: input
+    id: addon-version
+    attributes:
+      label: RE Silk Add-on Version
+      placeholder: "e.g., v2.4.1 (Blender 4.2-5.x ZIP)"
+    validations:
+      required: true
+
+  - type: input
+    id: blender-version
+    attributes:
+      label: Blender Version & OS / GPU
+      placeholder: "e.g., Blender 5.2 LTS / Windows 11 / RTX 4070"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Render Engine
+      options:
+        - EEVEE Next / EEVEE
+        - Cycles (CUDA)
+        - Both EEVEE and Cycles
+        - N/A (Mesh / UI / Install)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: rig-type
+    attributes:
+      label: Character Rig Type (if applicable)
+      options:
+        - N/A (Static mesh)
+        - MMD (PMX / Japanese D-bones)
+        - MMD (Standard bones)
+        - Rigify
+        - VRM
+        - Mixamo / Unreal / FBX
+        - Custom rig
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      description: Clear step-by-step instructions to reproduce the issue.
+      placeholder: |
+        1. Select mesh / apply preset ...
+        2. Toggle cutout / tear / MMD fit ...
+        3. Switch to EEVEE / Cycles ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console Traceback / Screenshots
+      description: Paste any Python traceback from Blender's System Console or attach screenshots.

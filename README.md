@@ -1,5 +1,12 @@
 # RE 丝袜预设 V2.4.1 (Blender Add-on)
 
+**简体中文** | [English](README_EN.md)
+
+[![CI](https://github.com/MyRemme/re-silk-addon/actions/workflows/ci.yml/badge.svg)](https://github.com/MyRemme/re-silk-addon/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/MyRemme/re-silk-addon)](https://github.com/MyRemme/re-silk-addon/releases/latest)
+[![Blender 3.6–5.3+](https://img.shields.io/badge/Blender-3.6%E2%80%935.3%2B-orange)](https://www.blender.org/)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+
 > **[下载 Blender 4.2–5.x 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender4.2_5.x.zip)** · **[下载 Blender 3.6–4.1 安装包](https://github.com/MyRemme/re-silk-addon/releases/download/v2.4.1/re_silk_addon_v2.4.1_blender3.6_4.1.zip)** · [稳定版](https://github.com/MyRemme/re-silk-addon/releases/latest)
 >
 > V2.4.1 默认在实体视图打开已有丝袜工程，保留旧材质并支持单独升级。新材质用轻量预览，完整细节请在 Cycles 中查看。大型工程建议先用 2K 贴图副本测试预览。夹趾锁边仍可能穿插，请在特写前检查趾缝。
